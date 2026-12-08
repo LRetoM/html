@@ -9,185 +9,856 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
 h1{font-size:18px;margin:12px 0 8px}
-#vwrap{position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:3/4;max-height:55vh;width:100%}
-video{width:100%;height:100%;object-fit:cover}
+#vwrap{position:relative;background:#000;border-radius:12px;overflow:hidden;width:min(100%,calc(var(--ratio,.75) * 60vh));aspect-ratio:var(--ratio,.75);margin:8px auto}
+video{position:absolute;top:50%;left:50%;width:100%;height:100%;transform:translate(-50%,-50%)}
+#marks{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none}
+@media (orientation:landscape){
+.live h1{display:none}
+.live #app{display:flex;gap:10px;align-items:flex-start}
+.live #vwrap{position:sticky;top:4px;flex:none;width:min(62vw,calc(var(--ratio,1.78) * 92vh));margin:4px 0}
+.live #panel{flex:1;min-width:0}
+}
 #status{margin:10px 0;padding:12px;border-radius:10px;font-weight:600;text-align:center;background:#2a313b}
 #status.read{background:var(--wa);color:#000}
 #status.done{background:var(--ok);color:#000}
 #status.move{background:var(--er);color:#fff}
 .row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
-button{flex:1;min-width:0;padding:14px;border:0;border-radius:10px;font-size:16px;font-weight:600;background:var(--card);color:var(--tx)}
+button{flex:1;min-width:0;padding:14px 4px;border:0;border-radius:10px;font-size:15px;font-weight:600;background:var(--card);color:var(--tx)}
 button.p{background:var(--ac);color:#000}
 button.s{background:var(--er);color:#fff}
 button:disabled{opacity:.4}
-#stats{color:var(--mu);font-size:14px;text-align:center}
-textarea{width:100%;height:260px;background:var(--card);color:var(--tx);border:0;border-radius:10px;padding:10px;font-size:15px}
 label{color:var(--mu);font-size:14px;display:block;margin:6px 0}
+label.big{background:var(--ac);color:#000;padding:16px;border-radius:10px;font-size:17px;font-weight:600;text-align:center}
+label.off{opacity:.4}
+.hint,#stats{color:var(--mu);font-size:14px;text-align:center}
+#out{counter-reset:page}
+#out:empty::before{content:'Recognized text appears here…';color:var(--mu)}
+.page{background:var(--card);border-radius:10px;padding:10px;margin:8px 0;counter-increment:page}
+.page::before{content:'Scan ' counter(page);color:var(--mu);font-size:13px}
+.page p{margin:6px 0 0;white-space:pre-wrap;outline:0;font-size:15px}
+mark{background:var(--wa);color:#000;border-radius:3px}
 </style>
 </head>
 <body>
 <h1>Live Book Scanner (English OCR)</h1>
-<div id="vwrap"><video id="v" playsinline muted autoplay></video></div>
-<div id="status">Tap Start. Then hold the camera over a page.</div>
+<div id="app">
+<div id="vwrap" hidden><video id="v" playsinline muted autoplay></video><canvas id="marks" width="0" height="0"></canvas></div>
+<div id="panel">
+<div id="status">Start the camera, or take a photo.</div>
 <div class="row">
-  <button class="p" id="start">Start</button>
+  <button class="p" id="start">Start camera</button>
   <button class="s" id="stop" disabled>Stop</button>
 </div>
-<div id="stats">0 pages · 0 lines · 0 words</div>
-<label><input type="checkbox" id="join"> Join lines into paragraphs</label>
-<textarea id="out" placeholder="Recognized text appears here…"></textarea>
+<div class="row">
+  <button id="pause" disabled>Pause</button>
+  <button id="shoot" disabled>Scan now</button>
+  <button id="rotate" disabled>⟳ Rotate</button>
+</div>
+<div class="hint">Text must be upright in the picture (else tap ⟳). Green = saved. Scroll when the status turns green and keep 1–2 old lines visible.</div>
+<label><input type="checkbox" id="auto" checked> Auto-scan when the screen or page changes</label>
+<label class="big" id="photoLabel">📷 Take or choose photos<input type="file" id="photo" accept="image/*" multiple hidden></label>
+<label><input type="checkbox" id="join"> Join lines when copying / saving</label>
+<div id="stats"></div>
+<div class="hint"><mark>Yellow</mark> = not certain, please check. Tap the text to correct it.</div>
+<div id="out"></div>
 <div class="row">
   <button id="copy">Copy</button>
   <button id="dl">Save .txt</button>
-  <button id="clr">Clear</button>
 </div>
-<canvas id="c" style="display:none"></canvas>
-<canvas id="m" width="32" height="32" style="display:none"></canvas>
+<div class="row">
+  <button id="undo">Delete last scan</button>
+  <button id="clr">Clear all</button>
+</div>
+</div>
+</div>
 
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const video = $('v'), canvas = $('c'), mini = $('m'), statusEl = $('status'), out = $('out');
-let stream = null, worker = null, running = false, prevMini = null;
-let pages = [];            // [{keys:[], lines:[]}]
-let allKeys = [];          // long-line keys across all pages
-let stable = 0;
+const video = $('v'), statusEl = $('status'), out = $('out');
+const STORE = 'scan2', TURN = 'turn';
+const BLOCK = 32;
+let readerPromise = null, stream = null, wakeLock = null, busy = false, pass = 1;
+let previous = null, scanned = null, still = 0, waiting = 0, paused = false, turn = 0;
 
-const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-function sim(a, b) {
-  if (a === b) return 1;
-  const la = a.length, lb = b.length, mx = Math.max(la, lb);
-  if (Math.abs(la - lb) > mx * 0.25) return 0;
-  let p = Array.from({length: lb + 1}, (_, i) => i), c = [];
-  for (let i = 1; i <= la; i++) {
-    c = [i];
-    for (let j = 1; j <= lb; j++)
-      c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    p = c;
-  }
-  return 1 - p[lb] / mx;
+const sleep = ms => new Promise(resolve => setTimeout(
+  resolve,
+  ms
+));
+const total = lines => lines.flat().reduce(
+  (
+    sum,
+    word
+  ) => sum + word.confidence,
+  0
+);
+const average = words => total(words) / words.length;
+
+function setStatus(
+  text,
+  type
+) {
+  statusEl.textContent = text;
+  statusEl.className = type || '';
 }
-function knownIn(list, k) { return list.some(x => sim(x, k) >= 0.82); }
-function setStatus(t, cls) { statusEl.textContent = t; statusEl.className = cls || ''; }
 
-function render() {
-  const j = $('join').checked;
-  const parts = pages.map((p, i) => {
-    let t = p.lines.join('\n');
-    if (j) t = t.replace(/-\n(?=[a-z])/g, '').replace(/\n/g, ' ');
-    return '— Page ' + (i + 1) + ' —\n' + t;
+function showProgress(message) {
+  if (message.status !== 'recognizing text') return;
+  setStatus(
+    'Reading ' + pass + '/2 · ' + Math.round(message.progress * 100) + '% – wait for green, then scroll',
+    'read'
+  );
+}
+
+async function createReader() {
+  const reader = await Tesseract.createWorker(
+    'eng',
+    Tesseract.OEM.LSTM_ONLY,
+    {logger: showProgress}
+  );
+  await reader.setParameters({
+    tessedit_pageseg_mode: Tesseract.PSM.AUTO,
+    user_defined_dpi: '300'
   });
-  out.value = parts.join('\n\n');
-  const lines = pages.reduce((n, p) => n + p.lines.length, 0);
-  const words = out.value.split(/\s+/).filter(w => /[a-z]/i.test(w)).length;
-  $('stats').textContent = pages.length + ' pages · ' + lines + ' lines · ' + words + ' words';
-  try { localStorage.setItem('scan', JSON.stringify({pages, allKeys})); } catch (e) {}
+  return reader;
 }
 
-function moving() {
-  const x = mini.getContext('2d', {willReadFrequently: true});
-  x.drawImage(video, 0, 0, 32, 32);
-  const d = x.getImageData(0, 0, 32, 32).data, g = [];
-  for (let i = 0; i < d.length; i += 4) g.push((d[i] + d[i + 1] + d[i + 2]) / 3);
-  let diff = 0;
-  if (prevMini) { for (let i = 0; i < g.length; i++) diff += Math.abs(g[i] - prevMini[i]); diff /= g.length; }
-  const had = !!prevMini;
-  prevMini = g;
-  return had && diff > 10;
+function getReader() {
+  readerPromise = readerPromise || createReader().catch(error => {
+    readerPromise = null;
+    throw error;
+  });
+  return readerPromise;
 }
 
-async function loop() {
-  while (running) {
-    await new Promise(r => setTimeout(r, 300));
-    if (!running) break;
-    if (!video.videoWidth) continue;
-    if (moving()) { setStatus('Hold still…', 'move'); stable = 0; continue; }
-    const w = Math.min(video.videoWidth, 1600), h = Math.round(video.videoHeight * w / video.videoWidth);
-    canvas.width = w; canvas.height = h;
-    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-    let res;
-    try { res = await worker.recognize(canvas); } catch (e) { continue; }
-    if (!running) break;
-    const found = (res.data.lines || [])
-      .map(l => ({t: l.text.replace(/\s+/g, ' ').trim(), c: l.confidence}))
-      .filter(l => l.c >= 55 && norm(l.t).length >= 3 && (l.t.match(/[a-z]/gi) || []).length >= 2);
-    if (found.length < 3) { setStatus('No text found – move closer / more light', 'move'); stable = 0; continue; }
+function context(canvas) {
+  return canvas.getContext(
+    '2d',
+    {willReadFrequently: true}
+  );
+}
 
-    let cur = pages[pages.length - 1];
-    const isKnown = l => {
-      const k = norm(l.t);
-      return (cur && knownIn(cur.keys, k)) || (k.length >= 14 && knownIn(allKeys, k));
-    };
-    let known = found.filter(isKnown).length;
-    const ratio = known / found.length;
+function draw(
+  source,
+  area,
+  width
+) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(width);
+  canvas.height = Math.round(width * area.h / area.w);
+  context(canvas).drawImage(
+    source,
+    area.x,
+    area.y,
+    area.w,
+    area.h,
+    0,
+    0,
+    canvas.width,
+    canvas.height
+  );
+  return canvas;
+}
 
-    if (!cur || (cur.lines.length >= 3 && ratio < 0.25 && found.length >= 4)) {
-      cur = {keys: [], lines: []}; pages.push(cur); known = 0; stable = 0;
-    }
-    let added = 0;
-    for (const l of found) {
-      if (l.c < 60) continue;
-      const k = norm(l.t);
-      if (knownIn(cur.keys, k) || (k.length >= 14 && knownIn(allKeys, k))) continue;
-      cur.keys.push(k); cur.lines.push(l.t);
-      if (k.length >= 14) allKeys.push(k);
-      added++;
-    }
-    if (added === 0) {
-      stable++;
-      if (stable >= 2) { setStatus('✓ Page captured – turn the page / scroll on', 'done'); }
-    } else {
-      stable = 0;
-      setStatus('Reading… +' + added + ' new lines', 'read');
-      render();
+function fullArea(source) {
+  const w = source.videoWidth || source.naturalWidth || source.width;
+  const h = source.videoHeight || source.naturalHeight || source.height;
+  return {x: 0, y: 0, w, h};
+}
+
+function pixels(canvas) {
+  return context(canvas).getImageData(
+    0,
+    0,
+    canvas.width,
+    canvas.height
+  );
+}
+
+function toGray(rgba) {
+  const gray = new Uint8ClampedArray(rgba.length / 4);
+  for (let i = 0; i < gray.length; i++)
+    gray[i] = 0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2];
+  return gray;
+}
+
+function paperMap(
+  gray,
+  width,
+  height
+) {
+  const columns = Math.ceil(width / BLOCK), rows = Math.ceil(height / BLOCK);
+  const map = new Float32Array(columns * rows);
+  for (let row = 0; row < rows; row++) {
+    for (let column = 0; column < columns; column++) {
+      const histogram = new Uint16Array(256);
+      const right = Math.min(
+        width,
+        (column + 1) * BLOCK
+      );
+      const bottom = Math.min(
+        height,
+        (row + 1) * BLOCK
+      );
+      for (let y = row * BLOCK; y < bottom; y++)
+        for (let x = column * BLOCK; x < right; x++) histogram[gray[y * width + x]]++;
+      const wanted = (right - column * BLOCK) * (bottom - row * BLOCK) * 0.1;
+      let level = 255, above = histogram[255];
+      while (above < wanted) above += histogram[--level];
+      map[row * columns + column] = Math.max(
+        level,
+        60
+      );
     }
   }
+  return {map, columns, rows};
 }
+
+function isLightOnDark(
+  gray,
+  width,
+  height
+) {
+  let dark = 0, light = 0;
+  for (let top = 0; top + BLOCK <= height; top += BLOCK) {
+    for (let left = 0; left + BLOCK <= width; left += BLOCK) {
+      let low = 255, high = 0, sum = 0;
+      for (let y = top; y < top + BLOCK; y++) {
+        for (let x = left; x < left + BLOCK; x++) {
+          const value = gray[y * width + x];
+          if (value < low) low = value;
+          if (value > high) high = value;
+          sum += value;
+        }
+      }
+      if (high - low <= 80) continue;
+      if (sum / (BLOCK * BLOCK) < (low + high) / 2) dark++;
+      else light++;
+    }
+  }
+  return dark > light;
+}
+
+function removeShadows(
+  source,
+  longEdge
+) {
+  const area = fullArea(source);
+  const scale = Math.min(
+    longEdge / Math.max(
+      area.w,
+      area.h
+    ),
+    2
+  );
+  const canvas = draw(
+    source,
+    area,
+    area.w * scale
+  );
+  const image = pixels(canvas);
+  const width = canvas.width, height = canvas.height;
+  const gray = toGray(image.data);
+  if (isLightOnDark(
+    gray,
+    width,
+    height
+  )) gray.forEach((
+    value,
+    i
+  ) => gray[i] = 255 - value);
+  const {map, columns, rows} = paperMap(
+    gray,
+    width,
+    height
+  );
+  const position = (
+    value,
+    count
+  ) => {
+    const at = Math.min(
+      Math.max(
+        value / BLOCK - 0.5,
+        0
+      ),
+      count - 1
+    );
+    const low = Math.floor(at);
+    const high = Math.min(
+      low + 1,
+      count - 1
+    );
+    return [low, high, at - low];
+  };
+  for (let y = 0; y < height; y++) {
+    const [top, bottom, fy] = position(
+      y,
+      rows
+    );
+    for (let x = 0; x < width; x++) {
+      const [left, right, fx] = position(
+        x,
+        columns
+      );
+      const upper = map[top * columns + left] * (1 - fx) + map[top * columns + right] * fx;
+      const lower = map[bottom * columns + left] * (1 - fx) + map[bottom * columns + right] * fx;
+      const i = y * width + x;
+      const value = gray[i] / (upper * (1 - fy) + lower * fy) * 235;
+      image.data[i * 4] = image.data[i * 4 + 1] = image.data[i * 4 + 2] = value;
+    }
+  }
+  context(canvas).putImageData(
+    image,
+    0,
+    0
+  );
+  return canvas;
+}
+
+async function read(canvas) {
+  const reader = await getReader();
+  const {data} = await reader.recognize(
+    canvas,
+    {rotateAuto: true}
+  );
+  const lines = data.lines.map(line => {
+    const words = line.words
+      .map(word => ({text: word.text.trim(), confidence: word.confidence}))
+      .filter(word => word.text && (word.confidence >= 60 || /[a-z0-9]/i.test(word.text)));
+    words.angle = data.rotateRadians || 0;
+    words.box = {
+      x: line.bbox.x0 / canvas.width,
+      y: line.bbox.y0 / canvas.height,
+      w: (line.bbox.x1 - line.bbox.x0) / canvas.width,
+      h: (line.bbox.y1 - line.bbox.y0) / canvas.height
+    };
+    return words;
+  }).filter(words => words.length && average(words) >= 40);
+  canvas.width = 0;
+  return lines;
+}
+
+function matches(
+  a,
+  b
+) {
+  const table = Array.from(
+    {length: a.length + 1},
+    () => new Uint16Array(b.length + 1)
+  );
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(
+        table[i + 1][j],
+        table[i][j + 1]
+      );
+  const found = new Set();
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (a[i] === b[j]) { found.add(i); i++; j++; }
+    else if (table[i + 1][j] >= table[i][j + 1]) i++;
+    else j++;
+  }
+  return found;
+}
+
+function buildPage(lines) {
+  const page = document.createElement('div');
+  const text = document.createElement('p');
+  page.className = 'page';
+  text.setAttribute(
+    'contenteditable',
+    'plaintext-only'
+  );
+  lines.forEach((
+    line,
+    row
+  ) => {
+    if (row) text.append(document.createElement('br'));
+    line.forEach((
+      word,
+      column
+    ) => {
+      if (column) text.append(' ');
+      if (word.sure) return text.append(word.text);
+      const mark = document.createElement('mark');
+      mark.textContent = word.text;
+      text.append(mark);
+    });
+  });
+  page.append(text);
+  return page;
+}
+
+const letters = text => text.toLowerCase().replace(
+  /[^a-z0-9]/g,
+  ''
+);
+const pairs = key => new Set(Array.from(
+  {length: key.length - 1},
+  (
+    unused,
+    i
+  ) => key.slice(
+    i,
+    i + 2
+  )
+));
+
+function likeness(
+  a,
+  b
+) {
+  let shared = 0;
+  a.forEach(pair => { if (b.has(pair)) shared++; });
+  return 2 * shared / (a.size + b.size);
+}
+
+function onlyNewLines(lines) {
+  const saved = [...out.querySelectorAll('p')]
+    .flatMap(text => text.innerText.split('\n'))
+    .map(letters)
+    .filter(key => key);
+  const everything = saved.join('');
+  const savedPairs = saved.filter(key => key.length >= 8).map(pairs);
+  const keys = lines.map(line => letters(line.map(word => word.text).join('')));
+  const known = keys.map(key => {
+    if (key.length < 8) return false;
+    if (everything.includes(key)) return true;
+    const own = pairs(key);
+    return savedPairs.some(other => likeness(
+      own,
+      other
+    ) >= 0.85);
+  });
+  return lines.filter((
+    line,
+    i
+  ) => {
+    if (!keys[i]) return false;
+    if (keys[i].length >= 8) return !known[i];
+    return !(saved.includes(keys[i]) && (known[i - 1] || known[i + 1]));
+  });
+}
+
+async function scanPage(
+  first,
+  second
+) {
+  pass = 1;
+  const a = await read(removeShadows(
+    first,
+    2600
+  ));
+  pass = 2;
+  const b = await read(removeShadows(
+    second,
+    2000
+  ));
+  const [main, other] = total(a) >= total(b) ? [a, b] : [b, a];
+  const words = main.flat();
+  if (words.length < 3 || average(words) < 60)
+    return setStatus(
+      'Not saved: blurry, dark, too far away or not upright (⟳).',
+      'move'
+    );
+  const agreed = matches(
+    words.map(word => word.text),
+    other.flat().map(word => word.text)
+  );
+  words.forEach((
+    word,
+    i
+  ) => word.sure = agreed.has(i) && word.confidence >= 70);
+  const fresh = onlyNewLines(main);
+  if (!fresh.length) {
+    setStatus(
+      '✓ Already saved – scroll on',
+      'done'
+    );
+    return main;
+  }
+  out.append(buildPage(fresh));
+  update();
+  const unsure = fresh.flat().filter(word => !word.sure).length;
+  setStatus(
+    '✓ ' + fresh.length + ' new lines saved' + (unsure ? ' (' + unsure + ' words to check)' : '') + ' – scroll on',
+    'done'
+  );
+  return main;
+}
+
+function update() {
+  try {
+    localStorage.setItem(
+      STORE,
+      out.innerHTML
+    );
+  } catch (e) {}
+  const words = [...out.querySelectorAll('p')]
+    .flatMap(text => text.innerText.split(/\s+/))
+    .filter(word => /[a-z]/i.test(word)).length;
+  $('stats').textContent = out.children.length + ' scans · ' + words + ' words · ' + out.querySelectorAll('mark').length + ' to check';
+}
+
+function exportText() {
+  const text = [...out.querySelectorAll('p')].map(paragraph => paragraph.innerText).join('\n');
+  if (!$('join').checked) return text;
+  return text.replace(
+    /-\n(?=[a-z])/g,
+    ''
+  ).replace(
+    /\n/g,
+    ' '
+  );
+}
+
+function setBusy(value) {
+  busy = value;
+  $('shoot').disabled = value || !stream;
+  $('photo').disabled = value;
+  $('photoLabel').classList.toggle(
+    'off',
+    value
+  );
+}
+
+async function run(task) {
+  setBusy(true);
+  try { await task(); }
+  catch (e) {
+    setStatus(
+      'Error: ' + (e.message || e),
+      'move'
+    );
+  }
+  setBusy(false);
+}
+
+function sharpness(canvas) {
+  const area = {x: canvas.width / 4, y: canvas.height / 4, w: canvas.width / 2, h: canvas.height / 2};
+  const center = draw(
+    canvas,
+    area,
+    area.w
+  );
+  const gray = toGray(pixels(center).data);
+  let sum = 0;
+  for (let i = center.width; i < gray.length; i++)
+    sum += (gray[i] - gray[i - 1]) ** 2 + (gray[i] - gray[i - center.width]) ** 2;
+  center.width = 0;
+  return sum;
+}
+
+function uprightSize() {
+  const sideways = turn % 180 !== 0;
+  return {
+    w: sideways ? video.videoHeight : video.videoWidth,
+    h: sideways ? video.videoWidth : video.videoHeight
+  };
+}
+
+function uprightFrame() {
+  const size = uprightSize();
+  const canvas = document.createElement('canvas');
+  canvas.width = size.w;
+  canvas.height = size.h;
+  const pen = context(canvas);
+  pen.translate(
+    size.w / 2,
+    size.h / 2
+  );
+  pen.rotate(turn * Math.PI / 180);
+  pen.drawImage(
+    video,
+    -video.videoWidth / 2,
+    -video.videoHeight / 2
+  );
+  return canvas;
+}
+
+function layout() {
+  if (!video.videoWidth) return;
+  const size = uprightSize();
+  const ratio = size.w / size.h;
+  const sideways = turn % 180 !== 0;
+  $('vwrap').style.setProperty(
+    '--ratio',
+    ratio
+  );
+  video.style.width = (sideways ? 100 / ratio : 100) + '%';
+  video.style.height = (sideways ? 100 * ratio : 100) + '%';
+  video.style.transform = 'translate(-50%,-50%) rotate(' + turn + 'deg)';
+  $('rotate').textContent = '⟳ ' + (ratio > 1 ? 'Landscape' : 'Portrait');
+  previous = scanned = null;
+  clearMarks();
+}
+
+async function sharpestFrames() {
+  const shots = [];
+  for (let i = 0; i < 7; i++) {
+    const canvas = uprightFrame();
+    shots.push({canvas, score: sharpness(canvas)});
+    shots.sort((
+      a,
+      b
+    ) => b.score - a.score);
+    shots.splice(2).forEach(shot => shot.canvas.width = 0);
+    await sleep(130);
+  }
+  return shots.map(shot => shot.canvas);
+}
+
+function clearMarks() {
+  $('marks').width = 0;
+}
+
+function showMarks(lines) {
+  const layer = $('marks');
+  const size = uprightSize();
+  layer.width = 1280;
+  layer.height = Math.round(1280 * size.h / size.w);
+  const pen = layer.getContext('2d');
+  lines.forEach(line => {
+    const color = line.every(word => word.sure) ? '46,204,113' : '245,165,36';
+    const x = line.box.x * layer.width, y = line.box.y * layer.height;
+    const w = line.box.w * layer.width, h = line.box.h * layer.height;
+    pen.save();
+    pen.translate(
+      layer.width / 2,
+      layer.height / 2
+    );
+    pen.rotate(-line.angle);
+    pen.translate(
+      -layer.width / 2,
+      -layer.height / 2
+    );
+    pen.fillStyle = 'rgba(' + color + ',.3)';
+    pen.fillRect(
+      x,
+      y,
+      w,
+      h
+    );
+    pen.fillStyle = 'rgb(' + color + ')';
+    pen.fillRect(
+      x,
+      y + h,
+      w,
+      4
+    );
+    pen.restore();
+  });
+}
+
+function scanCamera() {
+  if (busy || !stream || !video.videoWidth) return;
+  run(async () => {
+    setStatus(
+      'Capturing – do not scroll…',
+      'move'
+    );
+    scanned = thumbnail();
+    waiting = 0;
+    clearMarks();
+    const [best, second] = await sharpestFrames();
+    const lines = await scanPage(
+      best,
+      second
+    );
+    best.width = second.width = 0;
+    if (lines && stream && changedShare(
+      thumbnail(),
+      scanned
+    ) <= 0.01) showMarks(lines);
+  });
+}
+
+function thumbnail() {
+  let small = video;
+  let width = video.videoWidth;
+  while (width > 320) {
+    width /= 2;
+    small = draw(
+      small,
+      fullArea(small),
+      width
+    );
+  }
+  const gray = Float32Array.from(toGray(pixels(small).data));
+  const mean = gray.reduce(
+    (
+      sum,
+      value
+    ) => sum + value,
+    0
+  ) / gray.length;
+  return gray.map(value => value - mean);
+}
+
+function changedShare(
+  a,
+  b
+) {
+  if (!a || !b || a.length !== b.length) return 1;
+  let count = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 35) count++;
+  return count / a.length;
+}
+
+function watch() {
+  if (!stream || !video.videoWidth) return;
+  const now = thumbnail();
+  still = changedShare(
+    now,
+    previous
+  ) < 0.004 ? still + 1 : 0;
+  previous = now;
+  const different = changedShare(
+    now,
+    scanned
+  ) > 0.01;
+  if (different) clearMarks();
+  if (!different || busy || paused || !$('auto').checked) {
+    waiting = 0;
+    return;
+  }
+  waiting++;
+  if (still >= 3 || waiting >= 17) scanCamera();
+}
+
+function setPaused(value) {
+  paused = value;
+  $('pause').textContent = value ? 'Resume' : 'Pause';
+}
+
+$('photo').onchange = event => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  run(async () => {
+    for (const file of files) {
+      setStatus(
+        'Preparing photo…',
+        'read'
+      );
+      const image = new Image();
+      image.src = URL.createObjectURL(file);
+      await image.decode();
+      await scanPage(
+        image,
+        image
+      );
+      URL.revokeObjectURL(image.src);
+    }
+  });
+};
 
 $('start').onclick = async () => {
+  $('start').disabled = true;
   try {
-    setStatus('Loading text recognition (first time takes a moment)…');
-    $('start').disabled = true;
-    if (!worker) worker = await Tesseract.createWorker('eng');
     stream = await navigator.mediaDevices.getUserMedia({
-      video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
-    video.srcObject = stream; await video.play();
-    running = true; prevMini = null; stable = 0;
+      video: {facingMode: {ideal: 'environment'}, width: {ideal: 3840}, height: {ideal: 2160}}, audio: false});
+    video.srcObject = stream;
+    $('vwrap').hidden = false;
+    document.body.classList.add('live');
+    await video.play();
+    layout();
+    $('rotate').disabled = false;
+    wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
     $('stop').disabled = false;
-    setStatus('Scanning… hold the camera over a page', 'read');
-    loop();
+    $('pause').disabled = false;
+    setBusy(busy);
+    setStatus('Let the upright text fill the picture. Scanning starts by itself.');
+    getReader().catch(e => setStatus(
+      'Error: ' + (e.message || e),
+      'move'
+    ));
   } catch (e) {
     $('start').disabled = false;
-    setStatus('Error: ' + (e.message || e) + ' (camera needs https + permission)', 'move');
+    setStatus(
+      'Error: ' + (e.message || e) + ' (camera needs https + permission)',
+      'move'
+    );
   }
 };
+
 $('stop').onclick = () => {
-  running = false;
-  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (stream) stream.getTracks().forEach(track => track.stop());
+  stream = null;
+  wakeLock?.release();
   video.srcObject = null;
-  $('start').disabled = false; $('stop').disabled = true;
-  setStatus('Stopped. Text is below – copy or save it.');
-  render();
+  $('vwrap').hidden = true;
+  document.body.classList.remove('live');
+  $('rotate').disabled = true;
+  $('start').disabled = false;
+  $('stop').disabled = true;
+  $('pause').disabled = true;
+  setPaused(false);
+  previous = scanned = null;
+  clearMarks();
+  setBusy(busy);
+  setStatus('Camera stopped. Your text is below.');
 };
-$('join').onchange = render;
+
+$('shoot').onclick = scanCamera;
+video.onresize = layout;
+$('rotate').onclick = () => {
+  turn = (turn + 90) % 360;
+  try {
+    localStorage.setItem(
+      TURN,
+      turn
+    );
+  } catch (e) {}
+  layout();
+};
+$('pause').onclick = () => {
+  setPaused(!paused);
+  setStatus(
+    paused ? 'Paused – your text stays' : 'Resumed – only new lines are added',
+    paused ? 'read' : ''
+  );
+};
+out.oninput = update;
 $('copy').onclick = async () => {
-  try { await navigator.clipboard.writeText(out.value); }
-  catch (e) { out.select(); document.execCommand('copy'); }
+  try { await navigator.clipboard.writeText(exportText()); }
+  catch (e) {
+    return setStatus(
+      'Copy failed – use Save .txt',
+      'move'
+    );
+  }
   setStatus('Copied ✓');
 };
 $('dl').onclick = () => {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([out.value], {type: 'text/plain'}));
-  a.download = 'scan.txt'; a.click();
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob(
+    [exportText()],
+    {type: 'text/plain'}
+  ));
+  link.download = 'scan.txt';
+  link.click();
+};
+$('undo').onclick = () => {
+  if (!out.lastElementChild || !confirm('Delete the last scan?')) return;
+  out.lastElementChild.remove();
+  update();
 };
 $('clr').onclick = () => {
   if (!confirm('Delete all recognized text?')) return;
-  pages = []; allKeys = []; stable = 0; render(); setStatus('Cleared.');
+  out.replaceChildren();
+  update();
+  setStatus('Cleared.');
 };
+
 try {
-  const s = JSON.parse(localStorage.getItem('scan') || 'null');
-  if (s) { pages = s.pages; allKeys = s.allKeys; render(); }
+  out.innerHTML = localStorage.getItem(STORE) || '';
+  turn = Number(localStorage.getItem(TURN)) || 0;
 } catch (e) {}
+update();
+setInterval(
+  watch,
+  300
+);
 </script>
 </body>
 </html>
