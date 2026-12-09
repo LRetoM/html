@@ -1,4 +1,4 @@
-import { OCR, TEXT, LANGUAGES, MAX_LANGUAGES, LANG_PREFS_KEY } from './config.js?v=0.7.0';
+import { OCR, TEXT, LANGUAGES, MAX_LANGUAGES, LANG_PREFS_KEY } from './config.js?v=0.7.1';
 
 /*
  * OCR with Tesseract.js.

@@ -1,4 +1,4 @@
-import { CAMERA } from './config.js?v=0.7.0';
+import { CAMERA } from './config.js?v=0.7.1';
 
 /**
  * Opens the back camera and attaches it to the video element.

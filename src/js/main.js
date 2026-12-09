@@ -1,13 +1,13 @@
-import { DEBUG, ENGINE, PHOTO, OCR, APP_VERSION } from './config.js?v=0.7.0';
-import { CameraEngine } from './camera-engine.js?v=0.7.0';
-import { PhotoCapture } from './photo.js?v=0.7.0';
-import { PageMap } from './page-map.js?v=0.7.0';
-import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js?v=0.7.0';
-import { loadOcr, readLines, getLanguages, setLanguages, engineCount } from './ocr.js?v=0.7.0';
-import { ScanDocument } from './scan-document.js?v=0.7.0';
-import { initPdfDialog, openPdfDialog } from './pdf-dialog.js?v=0.7.0';
-import { initLangDialog, languageLabel } from './lang-dialog.js?v=0.7.0';
-import * as ui from './ui.js?v=0.7.0';
+import { DEBUG, ENGINE, PHOTO, OCR, APP_VERSION } from './config.js?v=0.7.1';
+import { CameraEngine } from './camera-engine.js?v=0.7.1';
+import { PhotoCapture } from './photo.js?v=0.7.1';
+import { PageMap } from './page-map.js?v=0.7.1';
+import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js?v=0.7.1';
+import { loadOcr, readLines, getLanguages, setLanguages, engineCount } from './ocr.js?v=0.7.1';
+import { ScanDocument } from './scan-document.js?v=0.7.1';
+import { initPdfDialog, openPdfDialog } from './pdf-dialog.js?v=0.7.1';
+import { initLangDialog, languageLabel } from './lang-dialog.js?v=0.7.1';
+import * as ui from './ui.js?v=0.7.1';
 
 const { el } = ui;
 const doc = new ScanDocument();

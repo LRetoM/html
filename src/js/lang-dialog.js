@@ -1,4 +1,4 @@
-import { LANGUAGES, MAX_LANGUAGES } from './config.js?v=0.7.0';
+import { LANGUAGES, MAX_LANGUAGES } from './config.js?v=0.7.1';
 
 const $ = id => document.getElementById(id);
 const dialog = $('langDialog');

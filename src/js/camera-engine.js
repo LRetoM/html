@@ -1,4 +1,4 @@
-import { ENGINE as C, PHOTO } from './config.js?v=0.7.0';
+import { ENGINE as C, PHOTO } from './config.js?v=0.7.1';
 
 /**
  * Camera engine – runs on every video frame:

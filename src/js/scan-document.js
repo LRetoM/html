@@ -1,5 +1,5 @@
-import { OCR, TEXT, STORAGE_KEY, LEGACY_STORAGE_KEY } from './config.js?v=0.7.0';
-import { paragraphsOf } from './reflow.js?v=0.7.0';
+import { OCR, TEXT, STORAGE_KEY, LEGACY_STORAGE_KEY } from './config.js?v=0.7.1';
+import { paragraphsOf } from './reflow.js?v=0.7.1';
 
 /**
  * Matching key of a line: letters and digits of every script, lower-case, accents folded

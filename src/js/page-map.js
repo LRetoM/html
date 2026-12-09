@@ -1,5 +1,5 @@
-import { MAP, TEXT } from './config.js?v=0.7.0';
-import { normalize, similarity } from './scan-document.js?v=0.7.0';
+import { MAP, TEXT } from './config.js?v=0.7.1';
+import { normalize, similarity } from './scan-document.js?v=0.7.1';
 
 /**
  * Page map – what has been read on the current page, in page coordinates.

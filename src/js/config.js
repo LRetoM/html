@@ -64,7 +64,7 @@ export const MAP = {
 };
 
 /** Shown in the header – lets you verify which version the phone is running. */
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.7.1';
 
 /** Tesseract.js – every asset pinned to an exact version (main script is SRI-checked in index.html). */
 const CDN = 'https://cdn.jsdelivr.net/npm/';
