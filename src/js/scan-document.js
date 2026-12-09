@@ -1,5 +1,5 @@
-import { OCR, TEXT, STORAGE_KEY, LEGACY_STORAGE_KEY } from './config.js?v=0.5.1';
-import { paragraphsOf } from './reflow.js?v=0.5.1';
+import { OCR, TEXT, STORAGE_KEY, LEGACY_STORAGE_KEY } from './config.js?v=0.6.0';
+import { paragraphsOf } from './reflow.js?v=0.6.0';
 
 /**
  * Matching key of a line: letters and digits of every script, lower-case, accents folded
@@ -99,7 +99,12 @@ class LineIndex {
 }
 
 /** A page: its lines and, per line, the best OCR confidence it was read with. */
-const makePage = (lines = [], conf = []) => ({ lines, conf: lines.map((_, i) => conf[i] ?? OCR.goodConfidence) });
+const makePage = (lines = [], conf = []) => ({
+  lines,
+  conf: lines.map((_, i) => conf[i] ?? OCR.goodConfidence),
+  order: lines.map(() => undefined),   // page position of each line (in-memory, from the page map)
+  orderEpoch: null,                    // coordinate frame the positions belong to
+});
 const pageHeader = n => `— Page ${n} —`;
 const HEADER_RE = /^— Page \d+ —$/gm;
 
@@ -199,11 +204,12 @@ export class ScanDocument {
         continue;
       }
       if (it.confidence < OCR.keepConfidence) { it.state = 'unsure'; continue; }
-      if (target === this.pages.length) this.pages.push(makePage());
-      const page = this.pages[target];
-      this.index.add(it.key, target, page.lines.length);
-      page.lines.push(it.text);
-      page.conf.push(it.confidence);
+      if (target === this.pages.length) {
+        const fresh = makePage();
+        fresh.orderEpoch = it.orderEpoch ?? null;
+        this.pages.push(fresh);
+      }
+      this.#insertLine(target, it);
       it.state = it.confidence >= GOOD ? 'good' : 'unsure';
       added++;
     }
@@ -217,6 +223,29 @@ export class ScanDocument {
     this.unchanged++;
     if (revisit) return { kind: 'revisit', added: 0, improved: 0, page: target + 1, states: states() };
     return { kind: this.unchanged === TEXT.stableRounds ? 'captured' : 'same', page: target + 1, states: states() };
+  }
+
+  /**
+   * Puts a new line at its place on the page: a line read later (e.g. after focusing on a yellow
+   * part) goes between its neighbours, not to the end. Falls back to appending when positions are
+   * unknown (other session, lost track) or the text was edited by hand.
+   */
+  #insertLine(pageIdx, it) {
+    const page = this.pages[pageIdx];
+    let at = page.lines.length;
+    const known = !this.edit && it.order != null && page.orderEpoch === it.orderEpoch &&
+      page.order.every(o => o != null);
+    if (known) {
+      const i = page.order.findIndex(o => o > it.order);
+      if (i >= 0) at = i;
+    }
+    if (at < page.lines.length) {
+      for (const e of this.index.entries) if (e.page === pageIdx && e.line >= at) e.line++;
+    }
+    page.lines.splice(at, 0, it.text);
+    page.conf.splice(at, 0, it.confidence);
+    page.order.splice(at, 0, known ? it.order : undefined);
+    this.index.add(it.key, pageIdx, at);
   }
 
   toText(join = false) {

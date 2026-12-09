@@ -1,6 +1,6 @@
 /**
  * Central configuration. Every tunable value lives here.
- * Open the app with `?debug` to see live stabilizer/OCR values while tuning.
+ * Open the app with `?debug` to see live camera/OCR values while tuning.
  */
 
 export const DEBUG = new URLSearchParams(location.search).has('debug');
@@ -12,28 +12,57 @@ export const CAMERA = {
   frameRate: 30,
 };
 
-/** Software stabilizer: motion estimation + hysteresis + sharpest-frame selection. */
-export const STABILIZER = {
-  sampleMs: 66,        // motion sampling interval (~15 fps)
-  searchR: 3,          // shift search radius in motion-grid pixels
-  emaA: 0.35,          // smoothing factor for motion
-  steadyBelow: 0.6,    // smoothed motion below this (grid px / 100 ms) → may become steady
-  movingAbove: 1.6,    // smoothed motion above this → moving
-  settleMs: 250,       // motion must stay below `steadyBelow` this long to count as steady
-  relResMax: 0.75,     // match residual / contrast above this → view changed (fast move)
-  bigMotion: 4,        // motion value used when the shift could not be measured
-  windowMs: 450,       // collect frames this long while steady, then OCR the sharpest one
-  minFrames: 4,        // … and at least this many frames
-  nagMs: 900,          // show the "hold steady" hint only after moving this long
+/**
+ * Camera engine: per-frame motion registration, digital stabilization of the preview (EIS) and
+ * background capture of the sharpest recent frame. No "hold still" gate – handheld is the normal case.
+ */
+export const ENGINE = {
+  grid1: 128,          // long side of the small analysis grid (px); tracking runs on 2× that
+                       // (256 px ≈ 7.5 video px per cell at 1080p – words are visible there)
+  patches: 16,         // textured patches tracked per frame (median of their moves = camera motion)
+  patch: 16,           // patch size (tracking-grid px ≈ 120 video px – a few words)
+  searchR: 6,          // search radius around the predicted motion (≈ 45 video px per frame)
+  searchRWide: 14,     // second try for fast moves (≈ 105 video px per frame)
+  keyMaxMove: 0.2,     // new tracking reference frame after moving this share of the frame width
+  relResMax: 0.7,      // registration residual / contrast above this → motion could not be followed
+  eisMargin: 0.06,     // stabilized preview: crop margin per side (share of the frame)
+  eisTau: 0.35,        // stabilized preview: smoothing time constant of the camera path (s)
+  maxSpeed: 8,         // frames moving faster than this (video px per 1/30 s) are too blurred for OCR
+  bucketMs: 350,       // best-frame buffer: bucket length
+  maxAgeMs: 900,       // a buffered frame older than this is not used
+  quality: 0.7,        // wanted sharpness relative to the best of the last seconds
+  maxWaitMs: 1400,     // after this, the best available frame is taken anyway
+  nagMs: 1600,         // no usable frame for this long → "hold steadier" hint
   maxSide: 2560,       // safety cap for the OCR frame size (1920×1080 passes unchanged)
-  // live-mark tracking (anchor registration on the motion grid)
-  trackResMax: 0.6,    // match residual / contrast above this → page not found in the live image
-  trackWideR: 16,      // re-acquire search radius in grid px (≈ a quarter of the frame)
-  trackMinOverlap: 0.45, // minimum overlap of anchor and live frame for a valid match
+  uiHz: 12,            // UI/meter updates per second
+  frameBudgetMs: 14,   // above this analysis cost per frame, only every 2nd frame is analysed
+};
+
+/**
+ * Background photo (ImageCapture.takePhoto – Chrome/Edge on Android): a full-resolution still
+ * that the user never sees. Used when the last reading left yellow (unsure) lines. It is registered
+ * against the live image, so its lines are marked at the right place. Switched off automatically if
+ * the device shows a preview stall while taking it, or if it is not sharper than the video.
+ */
+export const PHOTO = {
+  mode: 'auto',        // 'auto' (when lines are unsure) | 'always' | 'off'
+  maxWidth: 4096,      // requested photo width (capped to what the camera offers)
+  timeoutMs: 3500,
+  stallMs: 450,        // preview frame gap that counts as a visible stall → photo mode off
+  ocrMaxSide: 2400,    // the photo crop is scaled to this for OCR
+  matchMax: 0.62,      // registration residual above this → photo not used
+  minGain: 1.2,        // photo must have at least this much more resolution than the video
+};
+
+/** Page map: what has been read on the current page, in page coordinates (drives the marks). */
+export const MAP = {
+  overlap: 0.5,        // box overlap that makes two readings the same line
+  missedDrop: 2,       // an unsure mark not seen again this many times (while in view) is removed
+  alignMinLen: 8,      // lines used for text-based re-alignment need this many letters
 };
 
 /** Shown in the header – lets you verify which version the phone is running. */
-export const APP_VERSION = '0.5.1';
+export const APP_VERSION = '0.6.0';
 
 /** Tesseract.js – every asset pinned to an exact version (main script is SRI-checked in index.html). */
 const CDN = 'https://cdn.jsdelivr.net/npm/';
@@ -51,6 +80,8 @@ export const OCR = {
   goodConfidence: 80,           // a line read at least this well counts as "read for sure" (green)
   upgradeMargin: 4,             // a re-read this much better replaces the stored reading
   markMinConfidence: 20,        // weaker detections are not even marked (noise, pictures)
+  workers: 'auto',              // OCR engines in parallel: 'auto' = 2 on 4+ CPU cores, else 1
+  tileOverlap: 0.08,            // with 2 engines the frame is split into 2 strips overlapping this much
 };
 
 /** Line de-duplication and page detection. */

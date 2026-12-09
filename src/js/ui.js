@@ -17,7 +17,7 @@ export const el = {
   pause: $('pause'),
   pauseLabel: $('pauseLabel'),
   pausedBadge: $('pausedBadge'),
-  marks: $('marks'),
+  view: $('view'),
   readout: $('readout'),
   readGood: $('readGood'),
   readUnsure: $('readUnsure'),
@@ -87,7 +87,7 @@ export function showReadout(p) {
     return;
   }
   const total = p.good + p.unsure;
-  const complete = total > 0 && p.unsure === 0 && !p.cutOff;
+  const complete = total > 0 && p.unsure === 0 && !p.cutOff;  // p: page-map progress
   el.readGood.style.width = total ? (p.good / total * 100).toFixed(1) + '%' : '0%';
   el.readUnsure.style.width = total ? (p.unsure / total * 100).toFixed(1) + '%' : '0%';
   el.readout.classList.toggle('complete', complete);
@@ -129,10 +129,12 @@ export function setReading(on) {
   el.guide.classList.toggle('reading', on);
 }
 
+/** Meter = quality of the best recent frame for reading (sharpness × slow enough motion). */
 export function showStability(s) {
-  el.meterFill.style.width = Math.round(s.steadiness * 100) + '%';
-  el.meterFill.classList.toggle('ok', s.steady);
-  el.guide.classList.toggle('steady', s.steady);
+  const q = s.steady ? s.quality : 0;
+  el.meterFill.style.width = Math.round(q * 100) + '%';
+  el.meterFill.classList.toggle('ok', q >= 0.7);
+  el.guide.classList.toggle('steady', s.steady && q >= 0.7);
 }
 
 /** Matches the preview to the camera's aspect ratio, so what you see is exactly what OCR reads. */

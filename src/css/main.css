@@ -319,9 +319,10 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
   pointer-events: none; white-space: pre;
 }
 
-/* live marks (green = read, yellow = unsure) */
-.marks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.stage.paused .marks { opacity: 0; }
+/* stabilized preview + live marks (green = read, yellow = unsure), drawn together every frame */
+.view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; opacity: 0; transition: opacity .4s var(--ease), filter .3s var(--ease); }
+.stage.live .view { opacity: 1; }
+.stage.paused .view { filter: grayscale(.6) brightness(.55); }
 
 /* reading progress of the current view */
 .readout {
@@ -337,7 +338,6 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
 .readout.complete { --glass: rgba(16, 120, 80, .55); --glass-2: rgba(16, 120, 80, .4); }
 
 /* paused state */
-.stage.paused video { filter: grayscale(.6) brightness(.55); transition: filter .3s var(--ease); }
 .stage.paused .guide, .stage.paused .meter { opacity: 0; }
 .paused-badge {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);

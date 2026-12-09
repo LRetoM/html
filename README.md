@@ -6,13 +6,17 @@ OCR runs on the device (Tesseract.js / WebAssembly); camera images are never upl
 
 ## Features
 
-- **Software stabilization** – motion estimation, smoothing with hysteresis and sharpest-frame
-  selection, so you can scan handheld without a tripod.
-- **Automatic reading** – OCR runs whenever the image is steady; new pages are detected automatically.
-- **Live marks on the camera image** – every line is highlighted green (read for sure) or yellow
-  (unsure/blurry – aim there again); faint marks show lines not fully in view. The marks follow the
-  page as the camera moves. A progress readout shows how much of the view is read, and the app
-  says when the page is completely read. A clearer re-read replaces a weak reading.
+- **Handheld scanning** – the camera engine tracks the image every frame (feature tracking against
+  a reference frame) and stabilizes the preview digitally, like a phone's video stabilizer.
+- **Background capture** – OCR never waits for "hold still": it reads the sharpest recent frame
+  (motion-blurred frames are skipped). Where the browser supports it (Chrome/Edge on Android), a
+  full-resolution photo is taken invisibly when lines are still unsure; it is placed on the page by
+  its text and only used if it matches the view.
+- **Live marks on the camera image** – every line read is highlighted green (read for sure) or
+  yellow (unsure – aim there again). Marks are drawn into the stabilized image in the same frame, so
+  they stay on the text. Green is never taken back; the progress readout only counts up.
+  The app says when the page is completely read. Two OCR engines read the frame halves in parallel.
+- **Right reading order** – a line read later is inserted at its place on the page.
 - **Pause** – the camera stays on but nothing is read (e.g. while turning pages or when other text
   is in view). Continue picks up in the same document. Shortcut: Space.
 - **Never reads text twice** – every line is checked against the whole book (fuzzy, OCR typos
@@ -38,9 +42,10 @@ assets/icons/           Favicon
 src/css/main.css        Styles (liquid-glass UI, light/dark, reduced motion/transparency)
 src/js/
   main.js               App wiring: start/stop, scan loop, controls
-  config.js             All tunable values (camera, stabilizer, OCR, text matching)
-  stabilizer.js         Motion estimation + steady detection + sharpest-frame capture + motion tracking
-  overlay.js            Green/yellow line marks drawn over the camera image
+  config.js             All tunable values (camera engine, photo, OCR, page map, text matching)
+  camera-engine.js      Per-frame tracking, stabilized preview, sharpest-frame capture, overlay drawing
+  photo.js              Background full-resolution photos (ImageCapture, where supported)
+  page-map.js           What has been read on the page: sticky green/yellow marks, text-based alignment
   camera.js             Camera access, torch, wake lock, error messages
   ocr.js                Tesseract worker + languages + line extraction (marks cut-off lines)
   lang-dialog.js        Language picker
@@ -78,8 +83,9 @@ Then open `http://localhost:3000` (desktop). To test on a phone, deploy to an HT
 
 ## Tuning
 
-Append `?debug` to the URL to see live values on the camera view (motion, steadiness state,
-sharpness, OCR time). Adjust the thresholds in `src/js/config.js`.
+Append `?debug` to the URL to see live values on the camera view (motion, tracked patches,
+frame cost, frame quality, OCR time and source, photo mode, marks). Adjust the values in
+`src/js/config.js`.
 
 ## Security
 

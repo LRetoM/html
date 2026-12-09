@@ -1,42 +1,48 @@
-import { DEBUG, STABILIZER, APP_VERSION } from './config.js?v=0.5.1';
-import { Stabilizer } from './stabilizer.js?v=0.5.1';
-import { Overlay } from './overlay.js?v=0.5.1';
-import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js?v=0.5.1';
-import { loadOcr, readLines, getLanguages, setLanguages } from './ocr.js?v=0.5.1';
-import { ScanDocument } from './scan-document.js?v=0.5.1';
-import { initPdfDialog, openPdfDialog } from './pdf-dialog.js?v=0.5.1';
-import { initLangDialog, languageLabel } from './lang-dialog.js?v=0.5.1';
-import * as ui from './ui.js?v=0.5.1';
+import { DEBUG, ENGINE, PHOTO, APP_VERSION } from './config.js?v=0.6.0';
+import { CameraEngine } from './camera-engine.js?v=0.6.0';
+import { PhotoCapture } from './photo.js?v=0.6.0';
+import { PageMap } from './page-map.js?v=0.6.0';
+import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js?v=0.6.0';
+import { loadOcr, readLines, getLanguages, setLanguages, engineCount } from './ocr.js?v=0.6.0';
+import { ScanDocument } from './scan-document.js?v=0.6.0';
+import { initPdfDialog, openPdfDialog } from './pdf-dialog.js?v=0.6.0';
+import { initLangDialog, languageLabel } from './lang-dialog.js?v=0.6.0';
+import * as ui from './ui.js?v=0.6.0';
 
 const { el } = ui;
 const doc = new ScanDocument();
+const map = new PageMap();
 
 const app = {
   running: false,
   userPaused: false,      // pause button: camera stays on, nothing is read
   suspended: false,       // camera released while the page is in the background
+  starting: false,        // camera on, OCR engine still loading
+  startToken: 0,
   phase: 'idle',          // idle | aim | ocr | paused
   loopGen: 0,
   cam: null,
+  photo: null,            // PhotoCapture where supported
   torchOn: false,
+  needPhoto: false,       // last reading left unsure lines → next one from a background photo
   lastOcrMs: 0,
-  lastStab: null,
+  lastSource: '',
+  lastStats: null,
   completeFor: null,      // page number the "page complete" feedback was given for
   resumeWaiters: [],
-  starting: false,        // camera on, OCR engine still loading
-  startToken: 0,
 };
 
-const stabilizer = new Stabilizer(el.video, s => {
-  app.lastStab = s;
-  ui.showStability(s);
-  overlay.draw();
-  if (app.phase === 'aim' && !s.steady && s.movingFor > STABILIZER.nagMs && el.status.dataset.tone !== 'warn') {
-    ui.setStatus('Hold steady over the page…', 'warn');
-  }
-  if (DEBUG) renderDebug();
+const engine = new CameraEngine(el.video, el.view, {
+  onStats: s => {
+    app.lastStats = s;
+    ui.showStability(s);
+    if (app.phase === 'aim' && s.waitingMs > ENGINE.nagMs && el.status.dataset.tone !== 'warn') {
+      ui.setStatus('Hold the phone a little steadier…', 'warn');
+    }
+    if (DEBUG) renderDebug();
+  },
+  drawOverlay: (ctx, toScreen) => { if (!app.userPaused) map.draw(ctx, toScreen); },
 });
-const overlay = new Overlay(el.marks, el.video, stabilizer);
 
 // ---------- text ----------
 
@@ -48,7 +54,7 @@ function render() {
   ui.showText(text, doc.stats(text), !!doc.edit);
 }
 
-// ---------- scanning ----------
+// ---------- start / stop ----------
 
 async function start() {
   const token = ++app.startToken;
@@ -107,7 +113,6 @@ function stop(message = 'Stopped – your text is saved below', tone = 'idle') {
   app.loopGen++;
   releaseWaiters();
   stopCamera();
-  overlay.clear();
   ui.setRunning(false);
   ui.setReading(false);
   ui.setStatus(message, tone);
@@ -119,8 +124,7 @@ function pause() {
   if (!app.running || app.userPaused) return;
   app.userPaused = true;
   app.phase = 'paused';
-  stabilizer.cancelCapture();                     // a running OCR pass is discarded when it returns
-  overlay.clear();
+  engine.setCapturing(false);                     // a running OCR pass is discarded when it returns
   ui.setReading(false);
   ui.setPaused(true);
   ui.setStatus('Paused – nothing is being read', 'idle');
@@ -130,6 +134,7 @@ function resume() {
   if (!app.running || !app.userPaused) return;
   app.userPaused = false;
   app.completeFor = null;
+  engine.setCapturing(true);
   ui.setPaused(false);
   const page = doc.pages.length;
   ui.setStatus(page ? `Continuing – hold the camera over page ${page} or the next one` : 'Point the camera at a page', 'info');
@@ -147,16 +152,33 @@ async function startCamera() {
   ui.setTorch({ available: app.cam.torch, on: false });
   ui.setAspect(el.video.videoWidth, el.video.videoHeight);
   ui.setLive(true);
-  stabilizer.start();
+  engine.setCapturing(!app.userPaused);
+  engine.start();
   wakeLock.acquire();
+  app.photo = null;
+  if (PhotoCapture.supported(app.cam.track)) {
+    const photo = new PhotoCapture(app.cam.track);
+    photo.prepare().then(() => { if (app.cam?.track === photo.track) app.photo = photo; });
+  }
 }
 
 function stopCamera() {
-  stabilizer.stop();
+  engine.stop();
   closeCamera(app.cam, el.video);
   app.cam = null;
+  app.photo = null;
   ui.setLive(false);
   wakeLock.release();
+}
+
+// ---------- scanning ----------
+
+/** Background photo when it can help (unsure lines left) and the device handles it well. */
+function wantPhoto() {
+  const p = app.photo;
+  if (!p?.usable || app.torchOn) return false;   // the photo pipeline may switch the torch off
+  if (map.entries.length < 3) return false;      // photos are placed by matching text already on the map
+  return PHOTO.mode === 'always' || app.needPhoto;
 }
 
 async function scanLoop() {
@@ -166,7 +188,10 @@ async function scanLoop() {
     if (app.userPaused) { await waitForResume(); continue; }
 
     app.phase = 'aim';
-    const shot = await stabilizer.captureSharpest();
+    let shot = null;
+    if (wantPhoto()) shot = await engine.takePhotoShot(app.photo);
+    if (!alive()) break;
+    if (!shot && !app.userPaused) shot = await engine.takeShot();
     if (!alive()) break;
     if (!shot || app.userPaused) continue;
 
@@ -178,58 +203,73 @@ async function scanLoop() {
     catch (e) { if (e?.name !== 'AbortError') console.warn('[ocr]', e); continue; }
     finally { ui.setReading(false); }
     app.lastOcrMs = performance.now() - t0;
+    app.lastSource = shot.source;
     if (!alive()) break;
     if (app.userPaused) continue;                  // paused while reading: discard this frame
 
-    const result = doc.ingest(lines);
-    const states = overlay.show(shot, lines, result.states);
-    showResult(result, states, lines.some(l => l.cutV));
+    handleReading(shot, lines);
   }
   if (gen === app.loopGen) app.phase = 'idle';
 }
 
+function handleReading(shot, lines) {
+  const video = { w: engine.vw, h: engine.vh };
+  if (shot.source === 'photo') {
+    // place the photo on the page by its text; unusable photos never reach the text
+    const fit = map.fitPhoto(lines);
+    if (!fit) { app.photo?.mismatch(); return; }
+    app.photo?.ok();
+    if (1 / fit.s < PHOTO.minGain) app.photo?.disable('photo is not sharper than the video');
+    lines = map.placePhoto(lines, fit, shot, video);
+  } else if (!map.project(lines, shot)) {
+    // page positions (also re-aligns the marks by the text that is already known)
+    map.reset(map.page, false);
+    map.project(lines, shot);
+  }
+  const result = doc.ingest(lines);
+  if (result.page && result.page !== map.page) {
+    map.reset(result.page);                         // new page (or back to another one)
+    if (shot.source !== 'photo') map.project(lines, shot);
+  }
+  map.merge(lines, result.states, shot, video);
+  const progress = map.progress();
+  app.needPhoto = progress.unsure > 0;
+  if (result.added || result.improved) render();
+  showResult(result, progress);
+}
+
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-/**
- * @param {boolean} cutOff  a line touches the top/bottom edge → part of the page is outside the
- *                          image (lines cut at the sides are usually the facing page and are ignored)
- */
-function showResult(r, states, cutOff) {
-  const good = states.filter(s => s === 'good').length;
-  const unsure = states.filter(s => s === 'unsure').length;
-  const total = good + unsure;
-  ui.showReadout({ good, unsure, cutOff });
-  if (r.added || r.improved) render();
-
-  const page = r.page || doc.pages.length || 1;
+function showResult(r, p) {
+  ui.showReadout(p);
+  const total = p.good + p.unsure;
+  const page = r.page || map.page || doc.pages.length || 1;
   const before = r.kind === 'revisit' ? ' (scanned before)' : '';
 
   if (!total) {
-    ui.setStatus(cutOff ? 'Text is cut off at the edge – move the camera so the lines are fully in view'
+    ui.setStatus(p.cutOff ? 'Text is cut off at the edge – move the camera so the lines are fully in view'
       : 'No text in view – move closer or add light', 'warn');
     return;
   }
-  if (unsure === 0 && cutOff) {
+  if (p.unsure === 0 && p.cutOff) {
     if (app.completeFor === page) app.completeFor = null;
-    ui.setStatus(`Page ${page}${before} · all ${total} lines in view read – part of the page is cut off at the top or bottom: move the camera to include it`, 'reading');
+    ui.setStatus(`Page ${page}${before} · all ${total} lines read so far – part of the page is outside the image: move the camera to include it`, 'reading');
     return;
   }
-  if (unsure === 0) {
+  if (p.unsure === 0) {
     ui.setStatus(`Page ${page}${before} is completely read ✓ – continue with the next page`, 'done');
     if (app.completeFor !== page) { app.completeFor = page; ui.haptic(40); }
     return;
   }
-  if (app.completeFor === page) app.completeFor = null;
   const changes = [r.added && `+${plural(r.added, 'line')}`, r.improved && `${plural(r.improved, 'line')} improved`].filter(Boolean);
-  const hint = unsure ? ` – hold steady over the ${unsure === 1 ? 'yellow line' : 'yellow lines'}` : '';
-  ui.setStatus(`Page ${page}${before} · ${good} of ${total} read${changes.length ? ' · ' + changes.join(', ') : ''}${hint}`, 'reading');
+  ui.setStatus(`Page ${page}${before} · ${p.good} of ${total} read${changes.length ? ' · ' + changes.join(', ') : ''} – hold over the ${p.unsure === 1 ? 'yellow line' : 'yellow lines'}`, 'reading');
 }
 
 // Release the camera in the background (battery, privacy), resume when the page is visible again.
 document.addEventListener('visibilitychange', async () => {
   if (!app.running) return;
   if (document.hidden) {
-    if (app.cam) { app.suspended = true; stopCamera(); overlay.clear(); }
+    if (app.cam) { app.suspended = true; stopCamera(); }
   } else if (app.suspended) {
     app.suspended = false;
     try {
@@ -323,27 +363,11 @@ el.pdf.addEventListener('click', openPdfDialog);
 
 el.clear.addEventListener('click', () => {
   const snapshot = doc.clear();
-  overlay.clear();
-  ui.showReadout(null);
+  map.reset(null, false);
+  ui.showReadout(app.running && !app.userPaused ? 'waiting' : null);
   render();
   ui.toast('Text cleared', { action: 'Undo', onAction: () => { doc.restore(snapshot); render(); } });
 });
-
-// ---------- debug overlay (?debug) ----------
-
-function renderDebug() {
-  const s = app.lastStab;
-  if (!s) return;
-  ui.setDebug([
-    `video  ${s.width}×${s.height}  ${s.fps.toFixed(0)} fps`,
-    `motion ${s.motion.toFixed(2)}  avg ${s.avg.toFixed(2)}  [${STABILIZER.steadyBelow}/${STABILIZER.movingAbove}]`,
-    `shift  ${s.dx.toFixed(2)}, ${s.dy.toFixed(2)}  res ${s.rel.toFixed(2)}`,
-    `marks  track ${s.track}`,
-    `state  ${s.steady ? 'steady' : 'moving'}  phase ${app.phase}`,
-    `sharp  ${s.sharp.toFixed(0)}${s.frames ? `  best ${s.best.toFixed(0)} n${s.frames}` : ''}`,
-    `ocr    ${app.lastOcrMs.toFixed(0)} ms`,
-  ].join('\n'));
-}
 
 // ---------- languages ----------
 
@@ -354,7 +378,6 @@ initLangDialog({
     const changed = setLanguages(codes);
     el.langLabel.textContent = languageLabel(getLanguages());
     if (!changed) return;
-    overlay.clear();
     ui.toast(`Languages: ${languageLabel(getLanguages())}`);
     if (!app.running) return;
     loadOcr((label, p) => { ui.setStatus(label + '…', 'busy'); ui.setProgress(p); })
@@ -362,6 +385,23 @@ initLangDialog({
       .catch(e => ui.setStatus(e?.message || 'Language data could not be loaded', 'error'));
   },
 });
+
+// ---------- debug overlay (?debug) ----------
+
+function renderDebug() {
+  const s = app.lastStats;
+  if (!s) return;
+  const photo = app.photo ? (app.photo.usable ? `on (${app.photo.taken} taken, ${app.photo.used} used)` : `off: ${app.photo.disabledReason}`) : 'not supported';
+  ui.setDebug([
+    `video  ${s.width}×${s.height}`,
+    `motion ${Number.isFinite(s.speed) ? s.speed.toFixed(1) : 'lost'} px/frame  [max ${ENGINE.maxSpeed}]  ${s.tracked} patches  ${s.costMs.toFixed(1)} ms`,
+    `path   ${s.P.x.toFixed(0)}, ${s.P.y.toFixed(0)}  eis ${(s.P.x - s.S.x).toFixed(0)}, ${(s.P.y - s.S.y).toFixed(0)}`,
+    `frame  quality ${(s.quality * 100).toFixed(0)}%  wait ${Math.round(s.waitingMs)} ms`,
+    `ocr    ${app.lastOcrMs.toFixed(0)} ms  ${app.lastSource || '-'}  engines ${engineCount()}`,
+    `photo  ${photo}`,
+    `marks  ${map.entries.length} lines  page ${map.page ?? '-'}  frame ${map.frameId}`,
+  ].join('\n'));
+}
 
 // ---------- init ----------
 

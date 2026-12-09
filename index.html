@@ -20,7 +20,7 @@
 <meta name="color-scheme" content="dark light">
 <title>Book Scanner</title>
 <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="src/css/main.css?v=0.5.1">
+<link rel="stylesheet" href="src/css/main.css?v=0.6.0">
 </head>
 <body>
 <div class="backdrop" aria-hidden="true"></div>
@@ -48,7 +48,7 @@
   <section class="viewer glass" aria-label="Camera">
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay disablepictureinpicture></video>
-      <canvas class="marks" id="marks" aria-hidden="true"></canvas>
+      <canvas class="view" id="view" aria-label="Stabilized camera view with reading marks"></canvas>
 
       <div class="placeholder" aria-hidden="true">
         <svg class="i" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-3h6l2 3h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -211,6 +211,6 @@
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"
         integrity="sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM"
         crossorigin="anonymous" defer></script>
-<script type="module" src="src/js/main.js?v=0.5.1"></script>
+<script type="module" src="src/js/main.js?v=0.6.0"></script>
 </body>
 </html>

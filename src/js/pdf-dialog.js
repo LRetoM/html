@@ -1,6 +1,6 @@
-import { PDF_PREFS_KEY } from './config.js?v=0.5.1';
-import { createBookPdf, pdfFileName, preloadPdf } from './pdf.js?v=0.5.1';
-import { toast } from './ui.js?v=0.5.1';
+import { PDF_PREFS_KEY } from './config.js?v=0.6.0';
+import { createBookPdf, pdfFileName, preloadPdf } from './pdf.js?v=0.6.0';
+import { toast } from './ui.js?v=0.6.0';
 
 const $ = id => document.getElementById(id);
 const dialog = $('pdfDialog');
