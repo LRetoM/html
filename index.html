@@ -20,7 +20,7 @@
 <meta name="color-scheme" content="dark light">
 <title>Book Scanner</title>
 <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="src/css/main.css?v=0.6.0">
+<link rel="stylesheet" href="src/css/main.css?v=0.7.0">
 </head>
 <body>
 <div class="backdrop" aria-hidden="true"></div>
@@ -48,7 +48,7 @@
   <section class="viewer glass" aria-label="Camera">
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay disablepictureinpicture></video>
-      <canvas class="view" id="view" aria-label="Stabilized camera view with reading marks"></canvas>
+      <canvas class="view" id="view" aria-label="Stabilized camera view with reading progress"></canvas>
 
       <div class="placeholder" aria-hidden="true">
         <svg class="i" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-3h6l2 3h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -60,27 +60,41 @@
         <span class="scanline"></span>
       </div>
 
-      <div class="status glass glass-dark" id="status" data-tone="idle" role="status" aria-live="polite">
+      <div class="status glass glass-dark" id="status" data-tone="idle" data-icon="none" role="status" aria-live="polite">
+        <span class="sicon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" data-i="busy"><circle cx="12" cy="12" r="8" stroke-dasharray="30 60"/></svg>
+          <svg viewBox="0 0 24 24" data-i="look"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M8 10h8M8 14h5"/></svg>
+          <svg viewBox="0 0 24 24" data-i="read"><path d="M5 6h14M5 10h14M5 14h9"/><path d="m15 18 2 2 4-4"/></svg>
+          <svg viewBox="0 0 24 24" data-i="hold"><path d="M8 13V6a1.5 1.5 0 0 1 3 0v5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7h-.5A6.5 6.5 0 0 1 4 13.5V11a1.5 1.5 0 0 1 3 0v2"/></svg>
+          <svg viewBox="0 0 24 24" data-i="closer"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4M11 8v6M8 11h6"/></svg>
+          <svg viewBox="0 0 24 24" data-i="down"><path d="M12 4v16M6 14l6 6 6-6"/></svg>
+          <svg viewBox="0 0 24 24" data-i="up"><path d="M12 20V4M6 10l6-6 6 6"/></svg>
+          <svg viewBox="0 0 24 24" data-i="onepage"><rect x="7" y="3" width="10" height="18" rx="1.5"/><path d="M10 8h4M10 12h4"/></svg>
+          <svg viewBox="0 0 24 24" data-i="paused"><path d="M9 5v14M15 5v14"/></svg>
+          <svg viewBox="0 0 24 24" data-i="done"><path d="m5 12 5 5 9-10"/></svg>
+          <svg viewBox="0 0 24 24" data-i="error"><path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/></svg>
+        </span>
         <span class="dot" aria-hidden="true"></span>
-        <span id="statusText">Tap Start to begin</span>
+        <span id="statusText">Tap Start</span>
         <span class="progress" id="progress" hidden><span></span></span>
+      </div>
+
+      <div class="edge-hint" id="edgeHint" hidden aria-hidden="true">
+        <svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+      </div>
+      <div class="done-mark" id="doneMark" hidden aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></svg>
       </div>
 
       <button class="icon-btn glass glass-dark torch" id="torch" type="button" hidden aria-pressed="false" aria-label="Flashlight">
         <svg class="i" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
       </button>
 
-      <div class="readout glass glass-dark" id="readout" hidden>
-        <span class="readout-bar" aria-hidden="true"><span class="good" id="readGood"></span><span class="unsure" id="readUnsure"></span></span>
-        <span id="readoutText">0 of 0 lines</span>
-      </div>
-
       <button type="button" class="paused-badge glass glass-dark" id="pausedBadge" hidden>
         <svg class="i" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
-        <span><strong>Paused</strong><small>Nothing is being read · tap to continue</small></span>
+        <span><strong>Paused</strong><small>Tap to continue</small></span>
       </button>
 
-      <div class="meter" aria-hidden="true"><span id="meterFill"></span></div>
       <pre class="debug" id="debug" hidden></pre>
     </div>
 
@@ -100,11 +114,6 @@
       </div>
       <div class="side" aria-hidden="true"></div>
     </div>
-    <p class="legend" id="legend" hidden>
-      <span><i class="sw good"></i>read</span>
-      <span><i class="sw unsure"></i>unsure – hold steady here</span>
-      <span><i class="sw cut"></i>not fully in view</span>
-    </p>
   </section>
 
   <section class="panel glass" aria-labelledby="textTitle">
@@ -119,6 +128,7 @@
 
     <textarea id="out" spellcheck="false" placeholder="Recognized text appears here. You can edit it – new scans are added below your edits." aria-label="Recognized text"></textarea>
     <p class="hint" id="editHint" hidden>Edited – new scans are added below your changes.</p>
+    <p class="hint warn" id="unsureHint" hidden></p>
 
     <div class="actions">
       <button type="button" class="action" id="copy" disabled>
@@ -211,6 +221,6 @@
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"
         integrity="sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM"
         crossorigin="anonymous" defer></script>
-<script type="module" src="src/js/main.js?v=0.6.0"></script>
+<script type="module" src="src/js/main.js?v=0.7.0"></script>
 </body>
 </html>

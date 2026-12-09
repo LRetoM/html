@@ -1,5 +1,5 @@
-import { PDF } from './config.js?v=0.6.0';
-import { splitPages, toBlocks } from './reflow.js?v=0.6.0';
+import { PDF } from './config.js?v=0.7.0';
+import { splitPages, toBlocks } from './reflow.js?v=0.7.0';
 
 /*
  * Book-style PDF export.

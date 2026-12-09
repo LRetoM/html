@@ -1,4 +1,4 @@
-import { PHOTO } from './config.js?v=0.6.0';
+import { PHOTO } from './config.js?v=0.7.0';
 
 /**
  * Background still photos via ImageCapture.takePhoto (Chrome/Edge on Android, some desktop webcams).

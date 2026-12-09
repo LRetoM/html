@@ -59,10 +59,12 @@ export const MAP = {
   overlap: 0.5,        // box overlap that makes two readings the same line
   missedDrop: 2,       // an unsure mark not seen again this many times (while in view) is removed
   alignMinLen: 8,      // lines used for text-based re-alignment need this many letters
+  maxTries: 3,         // readings an unsure line gets before its best reading is accepted (amber)
+  gapFactor: 2.4,      // a vertical gap larger than this × line height = probably a missed line
 };
 
 /** Shown in the header – lets you verify which version the phone is running. */
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 
 /** Tesseract.js – every asset pinned to an exact version (main script is SRI-checked in index.html). */
 const CDN = 'https://cdn.jsdelivr.net/npm/';
@@ -76,12 +78,16 @@ export const OCR = {
     langPath: 'https://cdn.jsdelivr.net/gh/naptha/tessdata@806cd9adc8c6e8abc11c782db1818c990576bebc/4.0.0_best_int',
   },
   minConfidence: 55,            // lines below this are not used for the text
-  keepConfidence: 60,           // lines below this are not added to the text
+  keepConfidence: 55,           // lines below this are not added to the text (unsure lines are kept
+                                // and improved by later, clearer readings)
   goodConfidence: 80,           // a line read at least this well counts as "read for sure" (green)
   upgradeMargin: 4,             // a re-read this much better replaces the stored reading
   markMinConfidence: 20,        // weaker detections are not even marked (noise, pictures)
   workers: 'auto',              // OCR engines in parallel: 'auto' = 2 on 4+ CPU cores, else 1
   tileOverlap: 0.08,            // with 2 engines the frame is split into 2 strips overlapping this much
+  targetLineHeight: 38,         // frames are scaled so text lines are about this tall (px) – big print
+                                // is read much faster at this size, small print is never enlarged
+  minScale: 0.3,
 };
 
 /** Line de-duplication and page detection. */

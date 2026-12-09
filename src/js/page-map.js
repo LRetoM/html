@@ -1,12 +1,16 @@
-import { MAP, TEXT } from './config.js?v=0.6.0';
-import { normalize, similarity } from './scan-document.js?v=0.6.0';
+import { MAP, TEXT } from './config.js?v=0.7.0';
+import { normalize, similarity } from './scan-document.js?v=0.7.0';
 
 /**
  * Page map – what has been read on the current page, in page coordinates.
  *
- * Every OCR pass adds its lines (green = read for sure, yellow = unsure, faint = cut off at the edge).
+ * Every OCR pass adds its lines (good = read for sure, unsure, cut = cut off at the image edge).
+ * The page is read top-down: the "band" is the line down to which everything is done. It is shown
+ * as a full-width tint over the camera image – no per-word boxes.
  * Rules:
- *  - A line that was green once stays green (never downgraded) – the green count can only grow.
+ *  - A line that was good once stays good (never downgraded) – progress only grows.
+ *  - An unsure line gets MAP.maxTries readings; then its best reading is accepted ("accepted",
+ *    amber) and the band moves on, so one bad line can never block the page.
  *  - Positions are page coordinates: video position minus camera path minus `offset`. The camera
  *    engine follows the path frame by frame; after each reading the map is re-aligned by matching
  *    its text with the new lines (removes drift, and re-finds the page after the track was lost).
@@ -16,7 +20,8 @@ import { normalize, similarity } from './scan-document.js?v=0.6.0';
  * so line positions also give the reading order inside a page.
  */
 
-const RANK = { cut: 0, unsure: 1, good: 2 };
+const RANK = { cut: 0, unsure: 1, accepted: 1.5, good: 2 };
+const DONE = e => e.state === 'good' || e.state === 'accepted';
 
 const center = b => ({ x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 });
 const area = b => Math.max(0, b.x1 - b.x0) * Math.max(0, b.y1 - b.y0);
@@ -43,6 +48,9 @@ export class PageMap {
   reset(page, keepFrame = true) {
     this.page = page;
     this.entries = [];
+    this.gaps = [];               // places without readable text: { y0, y1, tries, accepted }
+    this.lastFov = null;
+    this.lastLayout = null;
     if (!keepFrame || this.engineEpoch === null) this.newFrame(null);
   }
 
@@ -173,13 +181,21 @@ export class PageMap {
     return kept;
   }
 
-  /** Visible camera frame in page coordinates for a shot (null if the coordinate frame differs). */
-  fov(shot, video) {
+  /**
+   * Visible camera frame in page coordinates for a shot (null if the coordinate frame differs).
+   * @param {{y0: number, y1: number}} [region]  only this band of the frame was read (video px)
+   */
+  fov(shot, video, region = null) {
     if (shot.epoch !== this.engineEpoch) return null;
     return {
-      x0: -shot.P.x - this.offset.x, y0: -shot.P.y - this.offset.y,
-      x1: video.w - shot.P.x - this.offset.x, y1: video.h - shot.P.y - this.offset.y,
+      x0: -shot.P.x - this.offset.x, y0: (region ? region.y0 : 0) - shot.P.y - this.offset.y,
+      x1: video.w - shot.P.x - this.offset.x, y1: (region ? region.y1 : video.h) - shot.P.y - this.offset.y,
     };
+  }
+
+  /** Page y → video y for a shot (null if the coordinate frame differs). */
+  toVideoY(y, shot) {
+    return shot.epoch === this.engineEpoch ? y + shot.P.y + this.offset.y : null;
   }
 
   /**
@@ -189,7 +205,7 @@ export class PageMap {
    * @param {object} shot
    * @param {{w: number, h: number}} video
    */
-  merge(lines, states, shot, video) {
+  merge(lines, states, shot, video, region = null) {
     const matched = new Set();
     lines.forEach((l, i) => {
       const st = states[i] || 'unsure';
@@ -208,64 +224,132 @@ export class PageMap {
         best.missed = 0;
         if (RANK[st] > RANK[best.state]) {                  // upgrade: take the better reading
           best.state = st; best.box = { ...box }; best.key = l.key; best.cutV = st === 'cut' && !!l.cutV;
-        } else if (st === best.state) {                     // same quality: smooth the position
-          for (const k of ['x0', 'y0', 'x1', 'y1']) best.box[k] = (best.box[k] + box[k]) / 2;
+        } else if (st === best.state || (st === 'unsure' && best.state === 'accepted')) {
+          for (const k of ['x0', 'y0', 'x1', 'y1']) best.box[k] = (best.box[k] + box[k]) / 2;   // smooth position
           if (st === 'cut') best.cutV = best.cutV || !!l.cutV;
         }
+        if (best.state === 'unsure' && ++best.tries >= MAP.maxTries) best.state = 'accepted';
+        best.col = l.col || 0;
       } else {
-        const e = { box: { ...box }, key: l.key, state: st, cutV: st === 'cut' && !!l.cutV, missed: 0 };
+        const e = { box: { ...box }, key: l.key, state: st, cutV: st === 'cut' && !!l.cutV, missed: 0, tries: st === 'unsure' ? 1 : 0, col: l.col || 0 };
         this.entries.push(e);
         matched.add(e);
       }
     });
 
     // misdetections: an unsure/cut mark whose place was in view but nothing was read there
-    const fov = this.fov(shot, video);
+    const fov = this.fov(shot, video, region);
+    this.lastFov = fov;
     if (!fov) return;
     this.entries = this.entries.filter(e => {
-      if (matched.has(e) || e.state === 'good') return true;
+      if (matched.has(e) || DONE(e)) return true;
       const inView = e.box.x0 >= fov.x0 && e.box.x1 <= fov.x1 && e.box.y0 >= fov.y0 && e.box.y1 <= fov.y1;
       if (inView) e.missed++;
       return e.missed < MAP.missedDrop;
     });
   }
 
-  /** @returns {{good: number, unsure: number, cutOff: number}} */
-  progress() {
-    let good = 0, unsure = 0, cutOff = 0;
-    const greens = this.entries.filter(e => e.state === 'good');
-    for (const e of this.entries) {
-      if (e.state === 'good') good++;
-      else if (e.state === 'unsure') unsure++;
-      else if (e.cutV && !greens.some(g => overlap(g.box, e.box) > 0.3)) cutOff++;   // page continues beyond the image
+  /**
+   * Top-down state of the page (first column only – a second page in view is ignored for progress).
+   * @returns {{top: number|null, band: number|null, bottom: number|null, block: object|null,
+   *   accepted: object[], good: number, unsure: number, total: number, done: boolean,
+   *   cutBelow: boolean, cutAbove: boolean, lineH: number, twoPages: boolean}}
+   */
+  layout() {
+    const lines = this.entries.filter(e => e.state !== 'cut' && (e.col || 0) === 0)
+      .sort((a, b) => (a.box.y0 + a.box.y1) - (b.box.y0 + b.box.y1));
+    const cuts = this.entries.filter(e => e.state === 'cut' && e.cutV && !this.entries.some(g => DONE(g) && overlap(g.box, e.box) > 0.3));
+    const out = {
+      top: null, band: null, bottom: null, block: null, accepted: [], good: 0, unsure: 0,
+      total: lines.length, done: false, cutBelow: false, cutAbove: false, lineH: 0,
+      twoPages: this.entries.some(e => e.col === 1),
+    };
+    if (!lines.length) { out.cutBelow = out.cutAbove = cuts.length > 0; return out; }
+    out.lineH = median(lines.map(e => e.box.y1 - e.box.y0));
+    out.top = lines[0].box.y0;
+    out.bottom = lines[lines.length - 1].box.y1;
+    // the band runs down while lines are done and follow each other without a large gap
+    let band = out.top, open = true;
+    for (const e of lines) {
+      if (DONE(e)) out.good++; else out.unsure++;
+      if (!open) continue;
+      if (!DONE(e)) { open = false; out.block = e; continue; }
+      if (e.box.y0 - band > out.lineH * MAP.gapFactor) {        // a line is probably missing here
+        const gap = this.gapAt(band, e.box.y0);
+        if (gap.accepted) out.accepted.push({ box: { x0: e.box.x0, x1: e.box.x1, y0: band + out.lineH * 0.4, y1: e.box.y0 - out.lineH * 0.4 } });
+        else {
+          open = false;
+          out.block = { box: { x0: e.box.x0, x1: e.box.x1, y0: band, y1: e.box.y0 }, gap, tries: gap.tries };
+          continue;
+        }
+      }
+      band = e.box.y1;
+      if (e.state === 'accepted') out.accepted.push(e);
     }
-    return { good, unsure, cutOff };
+    out.band = band;
+    out.cutBelow = cuts.some(e => e.box.y0 >= out.bottom - out.lineH);
+    out.cutAbove = cuts.some(e => e.box.y1 <= out.top + out.lineH);
+    out.done = open && !out.cutBelow && !out.cutAbove;
+    return out;
   }
 
   /**
-   * Draws the marks for the current frame.
-   * @param {CanvasRenderingContext2D} ctx
-   * @param {(box: object, offset: object, epoch: number) => object|null} toScreen  from the camera engine
+   * Draws the progress tint for the current frame: green from the top of the text down to the band,
+   * amber stripes for accepted (unsure) lines, a pulsing yellow band at the line that needs a look.
+   * Full width, only the vertical position follows the page – nothing small that could wobble.
    */
-  draw(ctx, toScreen) {
-    if (!this.entries.length || this.engineEpoch === null) return;
-    for (const e of this.entries) {
-      const r = toScreen(e.box, this.offset, this.engineEpoch);
-      if (!r) return;                                       // track lost – hidden until re-aligned
-      const st = STYLE[e.state];
-      const x = r.x0 - 3, y = r.y0 - 2, w = r.x1 - r.x0 + 6, h = r.y1 - r.y0 + 4;
-      ctx.fillStyle = st.fill;
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(6, h / 2)); else ctx.rect(x, y, w, h);
-      ctx.fill();
-      ctx.fillStyle = st.line;
-      ctx.fillRect(x + 2, y + h - 2.5, w - 4, 2.5);
+  drawBand(ctx, toScreen, W, H, t) {
+    const L = this.lastLayout;
+    if (!L || L.top === null || this.engineEpoch === null) return;
+    const Y = y => toScreen({ x0: 0, y0: y, x1: 0, y1: y }, this.offset, this.engineEpoch)?.y0;
+    const top = Y(L.top - L.lineH * 0.6), band = Y(L.band + L.lineH * 0.3);
+    if (top == null || band == null) return;                   // track lost – shown again after re-alignment
+    if (band > top) {
+      const g = ctx.createLinearGradient(0, top, 0, band);
+      g.addColorStop(0, 'rgba(52, 211, 153, .26)');
+      g.addColorStop(1, 'rgba(52, 211, 153, .34)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, top, W, band - top);
+      ctx.fillStyle = 'rgba(52, 211, 153, .95)';                // crisp "read up to here" edge
+      ctx.fillRect(0, band - 1.5, W, 3);
+      for (const e of L.accepted) {                             // accepted but unsure lines
+        const y0 = Y(e.box.y0 - L.lineH * 0.2), y1 = Y(e.box.y1 + L.lineH * 0.2);
+        if (y0 == null) continue;
+        ctx.fillStyle = 'rgba(245, 158, 11, .32)';
+        ctx.fillRect(0, y0, W, y1 - y0);
+      }
     }
+    if (L.block) {                                              // the line to hold the camera over
+      const y0 = Y(L.block.box.y0 - L.lineH * 0.35), y1 = Y(L.block.box.y1 + L.lineH * 0.35);
+      if (y0 != null) {
+        const a = 0.22 + 0.16 * (0.5 + 0.5 * Math.sin(t / 260));
+        ctx.fillStyle = `rgba(251, 191, 36, ${a.toFixed(3)})`;
+        ctx.fillRect(0, y0, W, y1 - y0);
+      }
+    }
+  }
+
+  /** The record for a gap between y0 and y1 (created on first sight). */
+  gapAt(y0, y1) {
+    let g = this.gaps.find(q => Math.min(q.y1, y1) - Math.max(q.y0, y0) > (y1 - y0) * 0.5);
+    if (!g) { g = { y0, y1, tries: 0, accepted: false }; this.gaps.push(g); }
+    return g;
+  }
+
+  /**
+   * Recomputes the layout (call after merge). A gap that was in view for a reading but still shows
+   * no text counts as a try – after MAP.maxTries it is accepted (nothing readable there), so the band
+   * can never get stuck on smudges, pictures or large spacing.
+   */
+  update() {
+    let L = this.layout();
+    const b = L.block, f = this.lastFov;
+    if (b?.gap && f && b.box.y0 >= f.y0 && b.box.y1 <= f.y1) {
+      if (++b.gap.tries >= MAP.maxTries) { b.gap.accepted = true; L = this.layout(); }
+      else L.block.tries = b.gap.tries;
+    }
+    this.lastLayout = L;
+    return L;
   }
 }
 
-const STYLE = {
-  good:   { fill: 'rgba(52, 211, 153, .30)', line: 'rgba(52, 211, 153, 1)' },
-  unsure: { fill: 'rgba(251, 191, 36, .38)', line: 'rgba(251, 191, 36, 1)' },
-  cut:    { fill: 'rgba(255, 255, 255, .12)', line: 'rgba(255, 255, 255, .45)' },
-};

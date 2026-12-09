@@ -5,11 +5,13 @@ const $ = id => document.getElementById(id);
 export const el = {
   stage: $('stage'),
   video: $('video'),
+  view: $('view'),
   status: $('status'),
   statusText: $('statusText'),
   progress: $('progress'),
   guide: $('guide'),
-  meterFill: $('meterFill'),
+  edgeHint: $('edgeHint'),
+  doneMark: $('doneMark'),
   torch: $('torch'),
   debug: $('debug'),
   toggle: $('toggle'),
@@ -17,18 +19,13 @@ export const el = {
   pause: $('pause'),
   pauseLabel: $('pauseLabel'),
   pausedBadge: $('pausedBadge'),
-  view: $('view'),
-  readout: $('readout'),
-  readGood: $('readGood'),
-  readUnsure: $('readUnsure'),
-  readoutText: $('readoutText'),
-  legend: $('legend'),
   version: $('version'),
   langLabel: $('langLabel'),
   out: $('out'),
   join: $('join'),
   stats: $('stats'),
   editHint: $('editHint'),
+  unsureHint: $('unsureHint'),
   copy: $('copy'),
   save: $('save'),
   pdf: $('pdf'),
@@ -39,11 +36,38 @@ export const el = {
   toastAction: $('toastAction'),
 };
 
-/** @param {'idle'|'info'|'busy'|'reading'|'done'|'warn'|'error'} tone */
-export function setStatus(text, tone = 'idle') {
+/**
+ * Free status message (errors, start-up).
+ * @param {'idle'|'info'|'busy'|'reading'|'done'|'warn'|'error'} tone
+ * @param {string} [icon] one of the icons in the status pill
+ */
+export function setStatus(text, tone = 'idle', icon = 'none') {
   el.statusText.textContent = text;
   el.status.dataset.tone = tone;
+  el.status.dataset.icon = icon;
   setProgress(null);
+}
+
+/**
+ * Scanning states – icon first, as few words as possible.
+ * @param {'look'|'reading'|'hold'|'closer'|'down'|'up'|'onepage'|'done'|'paused'} state
+ * @param {{good?: number, total?: number}} [p]
+ */
+export function setState(state, p = {}) {
+  const count = p.total ? `${p.good}/${p.total}` : '';
+  const S = {
+    look:    ['Looking', 'info', 'look'],
+    reading: [count || 'Reading', 'reading', 'read'],
+    hold:    [count ? `Hold · ${count}` : 'Hold', 'warn', 'hold'],
+    closer:  ['Closer', 'warn', 'closer'],
+    down:    ['Move down', 'warn', 'down'],
+    up:      ['Move up', 'warn', 'up'],
+    onepage: ['One page', 'warn', 'onepage'],
+    done:    [count ? `Done · ${p.total}` : 'Done', 'done', 'done'],
+    paused:  ['Paused', 'idle', 'paused'],
+  }[state];
+  if (S) setStatus(S[0], S[1], S[2]);
+  setEdgeHint(state === 'down' ? 'down' : state === 'up' ? 'up' : null);
 }
 
 /** @param {number|null} p 0…1, or null to hide */
@@ -52,14 +76,29 @@ export function setProgress(p) {
   if (p != null) el.progress.style.setProperty('--p', String(Math.max(0, Math.min(1, p))));
 }
 
+/** Pulsing arrow at the image edge: "move the camera this way". */
+export function setEdgeHint(dir) {
+  el.edgeHint.hidden = !dir;
+  el.edgeHint.classList.toggle('up', dir === 'up');
+}
+
+let doneTimer = 0;
+/** Big ✓ for a moment when a page is complete. */
+export function flashDone() {
+  clearTimeout(doneTimer);
+  el.doneMark.hidden = false;
+  el.doneMark.classList.remove('show');
+  requestAnimationFrame(() => el.doneMark.classList.add('show'));
+  doneTimer = setTimeout(() => { el.doneMark.hidden = true; }, 1400);
+}
+
 export function setRunning(on) {
   el.toggle.classList.toggle('on', on);
   el.toggle.setAttribute('aria-pressed', String(on));
   el.toggle.setAttribute('aria-label', on ? 'Stop scanning' : 'Start scanning');
   el.toggleLabel.textContent = on ? 'Stop' : 'Start scanning';
   el.pause.disabled = !on;
-  if (on) showReadout('waiting');
-  else setPaused(false);
+  if (!on) setPaused(false);
 }
 
 export function setPaused(on) {
@@ -69,32 +108,7 @@ export function setPaused(on) {
   el.pauseLabel.textContent = on ? 'Continue' : 'Pause';
   el.pausedBadge.hidden = !on;
   el.stage.classList.toggle('paused', on);
-  if (on) showReadout(null);
-  else if (el.stage.classList.contains('live') && !el.pause.disabled) showReadout('waiting');   // resumed
-}
-
-/**
- * Reading progress of the current view.
- * @param {{good:number, unsure:number} | 'waiting' | 'loading' | null} p
- */
-export function showReadout(p) {
-  el.readout.hidden = p == null;
-  if (p == null) return;
-  if (typeof p === 'string') {
-    el.readGood.style.width = el.readUnsure.style.width = '0%';
-    el.readout.classList.remove('complete');
-    el.readoutText.textContent = p === 'loading' ? 'Loading text recognition…' : 'Looking for text…';
-    return;
-  }
-  const total = p.good + p.unsure;
-  const complete = total > 0 && p.unsure === 0 && !p.cutOff;  // p: page-map progress
-  el.readGood.style.width = total ? (p.good / total * 100).toFixed(1) + '%' : '0%';
-  el.readUnsure.style.width = total ? (p.unsure / total * 100).toFixed(1) + '%' : '0%';
-  el.readout.classList.toggle('complete', complete);
-  el.readoutText.textContent = !total ? 'No text in view'
-    : complete ? `✓ All ${total} lines read`
-    : p.unsure === 0 ? `${total} of ${total} in view · page cut off`
-    : `${p.good} of ${total} lines read`;
+  if (on) setEdgeHint(null);
 }
 
 export function setVersion(v) {
@@ -115,11 +129,10 @@ export function setStarting(on) {
 
 export function setLive(on) {
   el.stage.classList.toggle('live', on);
-  // scanning controls are visible as soon as the camera is on; pause is enabled by setRunning(true)
-  el.pause.hidden = el.pauseLabel.hidden = el.legend.hidden = !on;
+  // the pause button is visible as soon as the camera is on; it is enabled by setRunning(true)
+  el.pause.hidden = el.pauseLabel.hidden = !on;
   if (!on) {
-    showReadout(null);
-    el.meterFill.style.width = '0%';
+    setEdgeHint(null);
     el.guide.classList.remove('steady', 'reading');
     setTorch({ available: false, on: false });
   }
@@ -129,15 +142,12 @@ export function setReading(on) {
   el.guide.classList.toggle('reading', on);
 }
 
-/** Meter = quality of the best recent frame for reading (sharpness × slow enough motion). */
-export function showStability(s) {
-  const q = s.steady ? s.quality : 0;
-  el.meterFill.style.width = Math.round(q * 100) + '%';
-  el.meterFill.classList.toggle('ok', q >= 0.7);
-  el.guide.classList.toggle('steady', s.steady && q >= 0.7);
+/** Corner brackets turn green while the image is good enough to read. */
+export function showFrameQuality(s) {
+  el.guide.classList.toggle('steady', s.steady && s.quality >= 0.7);
 }
 
-/** Matches the preview to the camera's aspect ratio, so what you see is exactly what OCR reads. */
+/** Matches the preview to the camera's aspect ratio. */
 export function setAspect(w, h) {
   if (w && h) el.stage.style.setProperty('--ar', (w / h).toFixed(4));
 }
@@ -147,10 +157,17 @@ export function setTorch({ available, on }) {
   el.torch.setAttribute('aria-pressed', String(!!on));
 }
 
-export function showText(text, { pages, words }, edited) {
+/**
+ * @param {string} text
+ * @param {{pages: number, words: number, unsure?: number}} stats
+ * @param {boolean} edited
+ */
+export function showText(text, { pages, words, unsure = 0 }, edited) {
   if (el.out.value !== text) el.out.value = text;
   el.stats.textContent = `${pages} ${pages === 1 ? 'page' : 'pages'} · ${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}`;
   el.editHint.hidden = !edited;
+  el.unsureHint.hidden = !unsure;
+  el.unsureHint.textContent = unsure ? `⚠ ${unsure} ${unsure === 1 ? 'line was' : 'lines were'} hard to read – please check` : '';
   const empty = !text.trim();
   for (const b of [el.copy, el.save, el.pdf, el.share, el.clear]) b.disabled = empty;
 }

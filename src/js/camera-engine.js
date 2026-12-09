@@ -1,4 +1,4 @@
-import { ENGINE as C, PHOTO } from './config.js?v=0.6.0';
+import { ENGINE as C, PHOTO } from './config.js?v=0.7.0';
 
 /**
  * Camera engine – runs on every video frame:
@@ -8,10 +8,11 @@ import { ENGINE as C, PHOTO } from './config.js?v=0.6.0';
  *  2. Digital stabilization (EIS): the preview is drawn on a canvas with a small crop margin and
  *     shifted against the high-frequency part of P, like the video stabilizer of a phone.
  *     Deliberate pans still come through (smoothed path), hand jitter does not.
- *  3. Background capture: frames that move slowly enough are scored for sharpness and the best
- *     ones of the last moment are kept at full resolution. A reading never waits for "steady".
- *  4. Overlay: marks are drawn into the same canvas in the same step, with the same path value –
- *     they cannot lag behind or wobble against the image.
+ *  3. Background capture: frames that move slowly enough are scored for sharpness (measured where
+ *     the next unread line is) and the best ones of the last moment are kept at full resolution.
+ *     A reading never waits for "steady".
+ *  4. Overlay: the progress tint is drawn into the same canvas in the same step, with the same path
+ *     value – it cannot lag behind the image.
  *
  * Background photos (ImageCapture) are placed on the page by their recognized text (PageMap.fitPhoto).
  */
@@ -226,9 +227,18 @@ export class CameraEngine {
     return { x: fx, y: fy, ix: bx, iy: by, cost: best, atEdge };
   }
 
+  /**
+   * Where sharpness matters: the next line to read (page y + map offset), or the image centre.
+   * @param {{y: number, offset: {x,y}, epoch: number} | null} focus
+   */
+  setFocus(focus) { this.focus = focus; }
+
   sharpness() {
     const { sharpCv, sharpCtx } = this, w = sharpCv.width, h = sharpCv.height;
-    sharpCtx.drawImage(this.video, (this.vw - w) >> 1, (this.vh - h) >> 1, w, h, 0, 0, w, h);
+    const f = this.focus;
+    const cy = f && f.epoch === this.epoch ? f.y + this.P.y + f.offset.y : this.vh / 2;
+    const y0 = clamp(Math.round(cy - h / 2), 0, this.vh - h);
+    sharpCtx.drawImage(this.video, (this.vw - w) >> 1, y0, w, h, 0, 0, w, h);
     const d = sharpCtx.getImageData(0, 0, w, h).data, W4 = w * 4;
     let sum = 0;
     for (let y = 1; y < h - 1; y++)
@@ -455,7 +465,7 @@ export class CameraEngine {
       const Y = y => (y + P.y + offset.y - T.sy) * T.k + T.oy;
       return { x0: X(box.x0), y0: Y(box.y0), x1: X(box.x1), y1: Y(box.y1) };
     };
-    this.hooks.drawOverlay?.(ctx, map);
+    this.hooks.drawOverlay?.(ctx, map, this.cssW, this.cssH, performance.now());
   }
 
   snapshot(t) {

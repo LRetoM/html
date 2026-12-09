@@ -1,4 +1,4 @@
-import { OCR, TEXT, LANGUAGES, MAX_LANGUAGES, LANG_PREFS_KEY } from './config.js?v=0.6.0';
+import { OCR, TEXT, LANGUAGES, MAX_LANGUAGES, LANG_PREFS_KEY } from './config.js?v=0.7.0';
 
 /*
  * OCR with Tesseract.js.
@@ -114,13 +114,20 @@ export function loadOcr(onProgress) {
 const LETTER = /\p{L}/gu;
 const NON_ALNUM = /[^\p{L}\p{N}]/gu;
 
-/** Canvas → 8-bit grayscale pixels. */
-function grayPixels(canvas) {
-  const W = canvas.width, H = canvas.height;
-  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+let work = null;                // scratch canvas for the scaled region
+
+/** Region of a canvas (rows y0…y1, scaled) → 8-bit grayscale pixels. */
+function grayRegion(canvas, y0, y1, scale) {
+  const W = Math.max(1, Math.round(canvas.width * scale)), H = Math.max(1, Math.round((y1 - y0) * scale));
+  work ??= document.createElement('canvas');
+  if (work.width !== W || work.height !== H) { work.width = W; work.height = H; }
+  const ctx = work.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, y0, canvas.width, y1 - y0, 0, 0, W, H);
+  const d = ctx.getImageData(0, 0, W, H).data;
   const g = new Uint8Array(W * H);
   for (let i = 0, p = 0; i < g.length; i++, p += 4) g[i] = (d[p] * 77 + d[p + 1] * 150 + d[p + 2] * 29) >> 8;
-  return g;
+  return { g, W, H };
 }
 
 /** Rows [y0, y0+h) of the gray image as a binary PGM file (read natively by Tesseract/Leptonica). */
@@ -152,15 +159,22 @@ function readingOrder(lines, W) {
 }
 
 /**
- * Recognizes a frame. Returns every text-like line in reading order – usable ones (`valid`) and
- * weak/blurry ones, so the marks show what still needs a better look.
- * Works for every script of the selected languages (Unicode letter classes, NFC-normalised text).
+ * Recognizes a frame – or only a horizontal region of it (the part not read yet).
+ * Returns every text-like line in reading order – usable ones (`valid`) and weak/blurry ones.
+ * Coordinates are always in full-frame pixels. Works for every script of the selected languages.
+ *
+ * @param {HTMLCanvasElement} canvas
+ * @param {{y0?: number, y1?: number, scale?: number}} [opts]
+ *   y0/y1: rows to read (an edge inside the frame never counts as "cut off");
+ *   scale: < 1 shrinks the image – big print is read much faster at ~38 px line height
  * @returns {Promise<OcrLine[]>}
  */
-export async function readLines(canvas) {
+export async function readLines(canvas, { y0 = 0, y1 = canvas.height, scale = 1 } = {}) {
   const engines = await loadOcr();
-  const W = canvas.width, H = canvas.height;
-  const gray = grayPixels(canvas);
+  const FW = canvas.width, FH = canvas.height;
+  y0 = Math.max(0, Math.floor(y0)); y1 = Math.min(FH, Math.ceil(y1));
+  if (y1 - y0 < 8) return [];
+  const { g: gray, W, H } = grayRegion(canvas, y0, y1, scale);
   const parts = strips(H, engines.length);
 
   const aborted = new Promise((_, reject) => {
@@ -176,7 +190,8 @@ export async function readLines(canvas) {
     abortRunning = null;
   }
 
-  const mx = W * TEXT.edgeMarginX, my = H * TEXT.edgeMarginY;
+  const mx = FW * TEXT.edgeMarginX, my = FH * TEXT.edgeMarginY;
+  const topIsEdge = y0 <= 0, bottomIsEdge = y1 >= FH;
   const lines = [];
   results.forEach(({ data }, i) => {
     const s = parts[i];
@@ -184,20 +199,27 @@ export async function readLines(canvas) {
       for (const para of block.paragraphs || [])
         for (const line of para.lines || []) {
           if (!line.bbox) continue;
-          const b = { x0: line.bbox.x0, x1: line.bbox.x1, y0: line.bbox.y0 + s.y0, y1: line.bbox.y1 + s.y0 };
-          const cy = (b.y0 + b.y1) / 2;
-          if (cy < s.own0 || cy >= s.own1) continue;                          // belongs to the other strip
+          const cyS = (line.bbox.y0 + line.bbox.y1) / 2 + s.y0;
+          if (cyS < s.own0 || cyS >= s.own1) continue;                         // belongs to the other strip
+          // back to full-frame pixels
+          const b = {
+            x0: line.bbox.x0 / scale, x1: line.bbox.x1 / scale,
+            y0: (line.bbox.y0 + s.y0) / scale + y0, y1: (line.bbox.y1 + s.y0) / scale + y0,
+          };
           const h = b.y1 - b.y0, bw = b.x1 - b.x0;
-          if (h < H * 0.004 || h > H * 0.12 || bw < h * 1.5) continue;        // not shaped like a text line
+          if (h < FH * 0.004 || h > FH * 0.12 || bw < h * 1.5) continue;       // not shaped like a text line
           const text = line.text.replace(/\s+/g, ' ').trim().normalize('NFC');
           const letters = (text.match(LETTER) || []).length;
-          if (line.confidence < OCR.markMinConfidence || !letters) continue;  // noise
-          const cutV = b.y0 <= my || b.y1 >= H - my;
-          const cut = cutV || b.x0 <= mx || b.x1 >= W - mx;
-          const valid = !cut && line.confidence >= OCR.minConfidence && letters >= 2 &&
+          if (line.confidence < OCR.markMinConfidence || !letters) continue; // noise
+          const atTop = b.y0 <= y0 + my, atBottom = b.y1 >= y1 - my;
+          const cutV = (topIsEdge && atTop) || (bottomIsEdge && atBottom);
+          const cutRegion = (!topIsEdge && atTop) || (!bottomIsEdge && atBottom);   // cut by the region only
+          const cut = cutV || b.x0 <= mx || b.x1 >= FW - mx;
+          const valid = !cut && !cutRegion && line.confidence >= OCR.minConfidence && letters >= 2 &&
             text.replace(NON_ALNUM, '').length >= 3;
-          lines.push({ text, confidence: line.confidence, bbox: b, cut, cutV, valid });
+          if (cutRegion && !cut) continue;                                     // the other part is read elsewhere
+          lines.push({ text, confidence: line.confidence, bbox: b, cut, cutV, valid, height: h });
         }
   });
-  return readingOrder(lines, W);
+  return readingOrder(lines, FW);
 }
