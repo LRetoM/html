@@ -3,191 +3,119 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Live Book Scanner</title>
-<style>
-:root{--bg:#111418;--card:#1b2027;--tx:#e8ecf1;--mu:#8b95a3;--ok:#2ecc71;--wa:#f5a524;--er:#ef5350;--ac:#4da3ff}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
-h1{font-size:18px;margin:12px 0 8px}
-#vwrap{position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:3/4;max-height:55vh;width:100%}
-video{width:100%;height:100%;object-fit:cover}
-#status{margin:10px 0;padding:12px;border-radius:10px;font-weight:600;text-align:center;background:#2a313b}
-#status.read{background:var(--wa);color:#000}
-#status.done{background:var(--ok);color:#000}
-#status.move{background:var(--er);color:#fff}
-.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap}
-button{flex:1;min-width:0;padding:14px;border:0;border-radius:10px;font-size:16px;font-weight:600;background:var(--card);color:var(--tx)}
-button.p{background:var(--ac);color:#000}
-button.s{background:var(--er);color:#fff}
-button:disabled{opacity:.4}
-#stats{color:var(--mu);font-size:14px;text-align:center}
-textarea{width:100%;height:260px;background:var(--card);color:var(--tx);border:0;border-radius:10px;padding:10px;font-size:15px}
-label{color:var(--mu);font-size:14px;display:block;margin:6px 0}
-</style>
+<!--
+  Content-Security-Policy (meta tag, so it also works on static hosting like GitHub Pages).
+  - script-src: own modules + the pinned Tesseract files on jsDelivr. 'wasm-unsafe-eval' lets the OCR
+    engine compile its WebAssembly; it does NOT allow JavaScript eval.
+  - worker-src / child-src blob: Tesseract starts its worker from a blob: URL (child-src = older Safari).
+  - connect-src: Tesseract downloads the English language data once (then cached in IndexedDB).
+  Camera images never leave the device.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src blob:; child-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Scan book pages with your phone camera and turn them into text – on-device OCR, nothing is uploaded.">
+<meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eef2f8" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
+<title>Book Scanner</title>
+<link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="src/css/main.css">
 </head>
 <body>
-<h1>Live Book Scanner (English OCR)</h1>
-<div id="vwrap"><video id="v" playsinline muted autoplay></video></div>
-<div id="status">Tap Start. Then hold the camera over a page.</div>
-<div class="row">
-  <button class="p" id="start">Start</button>
-  <button class="s" id="stop" disabled>Stop</button>
+<div class="backdrop" aria-hidden="true"></div>
+
+<main class="app">
+  <header class="topbar glass">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">
+        <svg class="i" viewBox="0 0 24 24"><path d="M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z"/><path d="M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z"/></svg>
+      </span>
+      <div>
+        <h1>Book Scanner</h1>
+        <p class="sub">Live OCR · on-device</p>
+      </div>
+    </div>
+    <span class="chip" id="stats">0 pages · 0 words</span>
+  </header>
+
+  <section class="viewer glass" aria-label="Camera">
+    <div class="stage" id="stage">
+      <video id="video" playsinline muted autoplay disablepictureinpicture></video>
+
+      <div class="placeholder" aria-hidden="true">
+        <svg class="i" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-3h6l2 3h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/></svg>
+        <p>Hold your phone 20–30&nbsp;cm above the page.<br>The app reads automatically when the image is steady.</p>
+      </div>
+
+      <div class="guide" id="guide" aria-hidden="true">
+        <i></i><i></i><i></i><i></i>
+        <span class="scanline"></span>
+      </div>
+
+      <div class="status glass glass-dark" id="status" data-tone="idle" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="statusText">Tap Start to begin</span>
+        <span class="progress" id="progress" hidden><span></span></span>
+      </div>
+
+      <button class="icon-btn glass glass-dark torch" id="torch" type="button" hidden aria-pressed="false" aria-label="Flashlight">
+        <svg class="i" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
+      </button>
+
+      <div class="meter" aria-hidden="true"><span id="meterFill"></span></div>
+      <pre class="debug" id="debug" hidden></pre>
+    </div>
+
+    <div class="controls">
+      <button class="shutter" id="toggle" type="button" aria-pressed="false" aria-label="Start scanning">
+        <span class="shutter-core" aria-hidden="true"></span>
+      </button>
+      <span class="shutter-label" id="toggleLabel" aria-hidden="true">Start scanning</span>
+    </div>
+  </section>
+
+  <section class="panel glass" aria-labelledby="textTitle">
+    <div class="panel-head">
+      <h2 id="textTitle">Text</h2>
+      <label class="switch">
+        <input type="checkbox" id="join" role="switch">
+        <span class="track" aria-hidden="true"><span class="thumb"></span></span>
+        <span>Paragraphs</span>
+      </label>
+    </div>
+
+    <textarea id="out" spellcheck="false" placeholder="Recognized text appears here. You can edit it – new scans are added below your edits." aria-label="Recognized text"></textarea>
+    <p class="hint" id="editHint" hidden>Edited – new scans are added below your changes.</p>
+
+    <div class="actions">
+      <button type="button" class="action" id="copy" disabled>
+        <svg class="i" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+        <span>Copy</span>
+      </button>
+      <button type="button" class="action" id="save" disabled>
+        <svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg>
+        <span>Save .txt</span>
+      </button>
+      <button type="button" class="action" id="share" hidden disabled>
+        <svg class="i" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+        <span>Share</span>
+      </button>
+      <button type="button" class="action danger" id="clear" disabled>
+        <svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
+        <span>Clear</span>
+      </button>
+    </div>
+  </section>
+</main>
+
+<div class="toast glass" id="toast" role="status" aria-live="polite" hidden>
+  <span id="toastText"></span>
+  <button type="button" id="toastAction" hidden></button>
 </div>
-<div id="stats">0 pages · 0 lines · 0 words</div>
-<label><input type="checkbox" id="join"> Join lines into paragraphs</label>
-<textarea id="out" placeholder="Recognized text appears here…"></textarea>
-<div class="row">
-  <button id="copy">Copy</button>
-  <button id="dl">Save .txt</button>
-  <button id="clr">Clear</button>
-</div>
-<canvas id="c" style="display:none"></canvas>
-<canvas id="m" width="32" height="32" style="display:none"></canvas>
 
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
-<script>
-const $ = id => document.getElementById(id);
-const video = $('v'), canvas = $('c'), mini = $('m'), statusEl = $('status'), out = $('out');
-let stream = null, worker = null, running = false, prevMini = null;
-let pages = [];            // [{keys:[], lines:[]}]
-let allKeys = [];          // long-line keys across all pages
-let stable = 0;
-
-const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-function sim(a, b) {
-  if (a === b) return 1;
-  const la = a.length, lb = b.length, mx = Math.max(la, lb);
-  if (Math.abs(la - lb) > mx * 0.25) return 0;
-  let p = Array.from({length: lb + 1}, (_, i) => i), c = [];
-  for (let i = 1; i <= la; i++) {
-    c = [i];
-    for (let j = 1; j <= lb; j++)
-      c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    p = c;
-  }
-  return 1 - p[lb] / mx;
-}
-function knownIn(list, k) { return list.some(x => sim(x, k) >= 0.82); }
-function setStatus(t, cls) { statusEl.textContent = t; statusEl.className = cls || ''; }
-
-function render() {
-  const j = $('join').checked;
-  const parts = pages.map((p, i) => {
-    let t = p.lines.join('\n');
-    if (j) t = t.replace(/-\n(?=[a-z])/g, '').replace(/\n/g, ' ');
-    return '— Page ' + (i + 1) + ' —\n' + t;
-  });
-  out.value = parts.join('\n\n');
-  const lines = pages.reduce((n, p) => n + p.lines.length, 0);
-  const words = out.value.split(/\s+/).filter(w => /[a-z]/i.test(w)).length;
-  $('stats').textContent = pages.length + ' pages · ' + lines + ' lines · ' + words + ' words';
-  try { localStorage.setItem('scan', JSON.stringify({pages, allKeys})); } catch (e) {}
-}
-
-function moving() {
-  const x = mini.getContext('2d', {willReadFrequently: true});
-  x.drawImage(video, 0, 0, 32, 32);
-  const d = x.getImageData(0, 0, 32, 32).data, g = [];
-  for (let i = 0; i < d.length; i += 4) g.push((d[i] + d[i + 1] + d[i + 2]) / 3);
-  let diff = 0;
-  if (prevMini) { for (let i = 0; i < g.length; i++) diff += Math.abs(g[i] - prevMini[i]); diff /= g.length; }
-  const had = !!prevMini;
-  prevMini = g;
-  return had && diff > 10;
-}
-
-async function loop() {
-  while (running) {
-    await new Promise(r => setTimeout(r, 300));
-    if (!running) break;
-    if (!video.videoWidth) continue;
-    if (moving()) { setStatus('Hold still…', 'move'); stable = 0; continue; }
-    const w = Math.min(video.videoWidth, 1600), h = Math.round(video.videoHeight * w / video.videoWidth);
-    canvas.width = w; canvas.height = h;
-    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-    let res;
-    try { res = await worker.recognize(canvas); } catch (e) { continue; }
-    if (!running) break;
-    const found = (res.data.lines || [])
-      .map(l => ({t: l.text.replace(/\s+/g, ' ').trim(), c: l.confidence}))
-      .filter(l => l.c >= 55 && norm(l.t).length >= 3 && (l.t.match(/[a-z]/gi) || []).length >= 2);
-    if (found.length < 3) { setStatus('No text found – move closer / more light', 'move'); stable = 0; continue; }
-
-    let cur = pages[pages.length - 1];
-    const isKnown = l => {
-      const k = norm(l.t);
-      return (cur && knownIn(cur.keys, k)) || (k.length >= 14 && knownIn(allKeys, k));
-    };
-    let known = found.filter(isKnown).length;
-    const ratio = known / found.length;
-
-    if (!cur || (cur.lines.length >= 3 && ratio < 0.25 && found.length >= 4)) {
-      cur = {keys: [], lines: []}; pages.push(cur); known = 0; stable = 0;
-    }
-    let added = 0;
-    for (const l of found) {
-      if (l.c < 60) continue;
-      const k = norm(l.t);
-      if (knownIn(cur.keys, k) || (k.length >= 14 && knownIn(allKeys, k))) continue;
-      cur.keys.push(k); cur.lines.push(l.t);
-      if (k.length >= 14) allKeys.push(k);
-      added++;
-    }
-    if (added === 0) {
-      stable++;
-      if (stable >= 2) { setStatus('✓ Page captured – turn the page / scroll on', 'done'); }
-    } else {
-      stable = 0;
-      setStatus('Reading… +' + added + ' new lines', 'read');
-      render();
-    }
-  }
-}
-
-$('start').onclick = async () => {
-  try {
-    setStatus('Loading text recognition (first time takes a moment)…');
-    $('start').disabled = true;
-    if (!worker) worker = await Tesseract.createWorker('eng');
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}, audio: false});
-    video.srcObject = stream; await video.play();
-    running = true; prevMini = null; stable = 0;
-    $('stop').disabled = false;
-    setStatus('Scanning… hold the camera over a page', 'read');
-    loop();
-  } catch (e) {
-    $('start').disabled = false;
-    setStatus('Error: ' + (e.message || e) + ' (camera needs https + permission)', 'move');
-  }
-};
-$('stop').onclick = () => {
-  running = false;
-  if (stream) stream.getTracks().forEach(t => t.stop());
-  video.srcObject = null;
-  $('start').disabled = false; $('stop').disabled = true;
-  setStatus('Stopped. Text is below – copy or save it.');
-  render();
-};
-$('join').onchange = render;
-$('copy').onclick = async () => {
-  try { await navigator.clipboard.writeText(out.value); }
-  catch (e) { out.select(); document.execCommand('copy'); }
-  setStatus('Copied ✓');
-};
-$('dl').onclick = () => {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([out.value], {type: 'text/plain'}));
-  a.download = 'scan.txt'; a.click();
-};
-$('clr').onclick = () => {
-  if (!confirm('Delete all recognized text?')) return;
-  pages = []; allKeys = []; stable = 0; render(); setStatus('Cleared.');
-};
-try {
-  const s = JSON.parse(localStorage.getItem('scan') || 'null');
-  if (s) { pages = s.pages; allKeys = s.allKeys; render(); }
-} catch (e) {}
-</script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"
+        integrity="sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM"
+        crossorigin="anonymous" defer></script>
+<script type="module" src="src/js/main.js"></script>
 </body>
 </html>
