@@ -209,6 +209,20 @@ h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
   font-variant-numeric: tabular-nums; color: var(--mu);
   background: var(--well); border: 1px solid var(--stroke);
 }
+.top-actions { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.chip-btn { display: inline-flex; align-items: center; gap: 6px; color: var(--tx); font-weight: 650; }
+.chip-btn .i { width: 16px; height: 16px; }
+@media (max-width: 420px) { #stats { display: none; } }
+
+.lang-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px; max-height: 46dvh; overflow: auto; padding: 2px; }
+.lang {
+  position: relative; display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  border-radius: var(--r-sm); border: 1px solid var(--stroke); background: var(--well);
+  font-size: 14px; font-weight: 600; cursor: pointer;
+}
+.lang input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); flex: none; }
+.lang:has(input:checked) { border-color: var(--accent); background: rgba(90, 169, 255, .14); }
+.lang:has(input:disabled) { opacity: .45; cursor: default; }
 
 /* ---------- viewer ---------- */
 
@@ -344,7 +358,8 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: con
   display: grid; place-items: center; width: 52px; height: 52px; padding: 0; border-radius: 50%;
   transition: transform .15s var(--ease);
 }
-.round-btn:active { transform: scale(.92); }
+.round-btn:not(:disabled):active { transform: scale(.92); }
+.round-btn:disabled { opacity: .4; }
 .round-btn .ic-play { display: none; fill: currentColor; stroke: none; }
 .round-btn.on .ic-pause { display: none; }
 .round-btn.on .ic-play { display: block; }

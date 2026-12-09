@@ -8,10 +8,18 @@
 
 export const PAGE_HEADER_RE = /^— Page \d+ —$/;
 
-const CHAPTER_RE = /^(chapter|part|book|prologue|epilogue|introduction|preface|afterword|foreword|appendix)\b/i;
-const ENDS_SENTENCE_RE = /[.!?:;…"”’)\]]$/;
+/** Chapter openings in the supported languages. */
+const CHAPTER_RE = new RegExp('^(?:' + [
+  'chapter', 'part', 'book', 'prologue', 'epilogue', 'introduction', 'preface', 'afterword', 'foreword', 'appendix',
+  'kapitel', 'teil', 'buch', 'prolog', 'epilog', 'vorwort', 'nachwort', 'einleitung', 'anhang',
+  'chapitre', 'partie', 'livre', 'préface', 'épilogue', 'capítulo', 'parte', 'libro', 'capitolo', 'prólogo', 'epílogo',
+  'hoofdstuk', 'deel', 'rozdział', 'część', 'kapitola', 'část', 'fejezet', 'rész', 'capitolul', 'bölüm',
+  'luku', 'osa', 'nodaļa', 'skyrius', 'peatükk', 'глава', 'часть', 'розділ', 'частина', 'пролог', 'эпилог',
+  'κεφάλαιο', 'μέρος', 'πρόλογος', 'chương', 'phần',
+].join('|') + ')(?![\\p{L}])', 'iu');
+const ENDS_SENTENCE_RE = /[.!?:;…"”’»«›‹)\]。！？]$/u;
 /** A line-end hyphen after these is a real compound hyphen, not a word split. */
-const KEEP_HYPHEN_RE = /(?:^|[\s“"'‘(])(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|self|well|ill|half|all|ex|non|anti|semi|post|pre|great|vice|half|cross|long|short|high|low|so|by)-$/i;
+const KEEP_HYPHEN_RE = /(?:^|[\s“"'‘„«(])(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|self|well|ill|half|all|ex|non|anti|semi|post|pre|great|vice|half|cross|long|short|high|low|so|by)-$/i;
 const LONG_LINE = 160;         // longer than any OCR line → it is already a paragraph (edited / joined text)
 
 /** Splits plain text (as shown in the text box) into pages of lines. Blank lines are kept as ''. */
@@ -74,7 +82,8 @@ export function toBlocks(pages, { acrossPages = true } = {}) {
 
     lines.forEach((line, i) => {
       if (!line) { flush(); return; }
-      if (isPageNumber(line, edge.has(i)) || (edge.has(i) && isRunningHead(line))) return;
+      // "KAPITEL 2" looks like a running head ("24 A TALE …") – a chapter heading always wins
+      if (isPageNumber(line, edge.has(i)) || (edge.has(i) && isRunningHead(line) && !CHAPTER_RE.test(line))) return;
 
       const last = blocks[blocks.length - 1];
       if (!buf && last?.type === 'chapter' && isSubtitle(line)) { blocks.push({ type: 'subtitle', text: line }); return; }

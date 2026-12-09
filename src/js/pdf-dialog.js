@@ -1,6 +1,6 @@
-import { PDF_PREFS_KEY } from './config.js';
-import { createBookPdf, pdfFileName, preloadPdf } from './pdf.js';
-import { toast } from './ui.js';
+import { PDF_PREFS_KEY } from './config.js?v=0.5.1';
+import { createBookPdf, pdfFileName, preloadPdf } from './pdf.js?v=0.5.1';
+import { toast } from './ui.js?v=0.5.1';
 
 const $ = id => document.getElementById(id);
 const dialog = $('pdfDialog');
@@ -46,8 +46,8 @@ function setBusy(on, label) {
 async function build() {
   const opts = readForm();
   savePrefs(opts);
-  const blob = await createBookPdf({ ...opts, text: getText() });
-  return { blob, name: pdfFileName(opts.title), title: opts.title };
+  const { blob, missing } = await createBookPdf({ ...opts, text: getText() });
+  return { blob, missing, name: pdfFileName(opts.title), title: opts.title };
 }
 
 function download({ blob, name }) {
@@ -71,7 +71,12 @@ async function run(action) {
     if (action === 'share') await sharePdf(pdf);
     else download(pdf);
     dialog.close();
-    toast(action === 'share' ? 'PDF shared' : `Saved “${pdf.name}”`);
+    if (pdf.missing.length) {
+      const sample = pdf.missing.slice(0, 8).join(' ');
+      toast(`PDF created – ${pdf.missing.length} character${pdf.missing.length > 1 ? 's' : ''} can't be shown by the book font: ${sample}`, { ms: 7000 });
+    } else {
+      toast(action === 'share' ? 'PDF shared' : `Saved “${pdf.name}”`);
+    }
   } catch (e) {
     if (e?.name === 'AbortError') { /* user closed the share sheet */ }
     else if (pdf && e?.name === 'NotAllowedError') {
@@ -107,5 +112,5 @@ export function openPdfDialog() {
   titlePageInput.checked = p.titlePage !== false;
   dialog.showModal();
   if (!nameInput.value) nameInput.focus();
-  preloadPdf().catch(() => {});        // fetch library + font while the user types
+  preloadPdf(getText()).catch(() => {});   // fetch library + font while the user types
 }

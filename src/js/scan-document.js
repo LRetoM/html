@@ -1,7 +1,11 @@
-import { OCR, TEXT, STORAGE_KEY, LEGACY_STORAGE_KEY } from './config.js';
-import { paragraphsOf } from './reflow.js';
+import { OCR, TEXT, STORAGE_KEY, LEGACY_STORAGE_KEY } from './config.js?v=0.5.1';
+import { paragraphsOf } from './reflow.js?v=0.5.1';
 
-export const normalize = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+/**
+ * Matching key of a line: letters and digits of every script, lower-case, accents folded
+ * ("Größe" → "große", "café" → "cafe"), so OCR accent errors don't create duplicates.
+ */
+export const normalize = s => s.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /** Normalised Levenshtein similarity (0…1) with an early exit for very different lengths. */
 export function similarity(a, b) {
@@ -232,7 +236,7 @@ export class ScanDocument {
   }
 
   stats(text) {
-    const words = text.replace(HEADER_RE, '').split(/\s+/).filter(w => /[a-z]/i.test(w)).length;
+    const words = text.replace(HEADER_RE, '').split(/\s+/).filter(w => /\p{L}/u.test(w)).length;
     return { pages: this.pages.length, words };
   }
 

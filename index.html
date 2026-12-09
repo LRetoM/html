@@ -8,8 +8,9 @@
   - script-src: own modules + the pinned Tesseract files on jsDelivr. 'wasm-unsafe-eval' lets the OCR
     engine compile its WebAssembly; it does NOT allow JavaScript eval.
   - worker-src / child-src blob: Tesseract starts its worker from a blob: URL (child-src = older Safari).
-  - connect-src: Tesseract downloads the English language data once (then cached in IndexedDB).
-  Camera images never leave the device.
+  - connect-src: Tesseract downloads the chosen language models once (then cached in IndexedDB);
+    the PDF export fetches its fonts. Everything comes from pinned versions on jsDelivr.
+  Camera images and text never leave the device.
 -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src blob:; child-src blob:; connect-src https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
@@ -19,7 +20,7 @@
 <meta name="color-scheme" content="dark light">
 <title>Book Scanner</title>
 <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="src/css/main.css">
+<link rel="stylesheet" href="src/css/main.css?v=0.5.1">
 </head>
 <body>
 <div class="backdrop" aria-hidden="true"></div>
@@ -32,10 +33,16 @@
       </span>
       <div>
         <h1>Book Scanner</h1>
-        <p class="sub">Live OCR · on-device</p>
+        <p class="sub">Live OCR · on-device · <span id="version"></span></p>
       </div>
     </div>
-    <span class="chip" id="stats">0 pages · 0 words</span>
+    <div class="top-actions">
+      <button type="button" class="chip chip-btn" id="langBtn" aria-haspopup="dialog" aria-label="Text languages">
+        <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        <span id="langLabel">EN</span>
+      </button>
+      <span class="chip" id="stats">0 pages · 0 words</span>
+    </div>
   </header>
 
   <section class="viewer glass" aria-label="Camera">
@@ -79,7 +86,7 @@
 
     <div class="controls">
       <div class="side">
-        <button class="round-btn glass" id="pause" type="button" hidden aria-pressed="false" aria-label="Pause reading" title="Pause (Space)">
+        <button class="round-btn glass" id="pause" type="button" hidden disabled aria-pressed="false" aria-label="Pause reading" title="Pause (Space)">
           <svg class="i ic-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg>
           <svg class="i ic-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
         </button>
@@ -180,6 +187,22 @@
   </form>
 </dialog>
 
+<dialog class="sheet glass" id="langDialog" aria-labelledby="langHeading">
+  <form class="sheet-body" id="langForm" novalidate>
+    <div class="sheet-head">
+      <h2 id="langHeading">Text languages</h2>
+      <button type="button" class="icon-btn plain" id="langClose" aria-label="Close">
+        <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <p class="hint">Choose the languages of your book (up to 3) – then every letter of them (ä, ß, é, ł, ř, ğ, å, Cyrillic, Greek …) is recognized. Only choose languages that are really in the book: a wrong language reads letters wrongly, and the green marks can't catch that. Each extra language makes reading a little slower; its data is downloaded once (1–4&nbsp;MB).</p>
+    <div class="lang-grid" id="langList"></div>
+    <div class="sheet-actions">
+      <button type="submit" class="btn primary">Done</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast glass" id="toast" role="status" aria-live="polite" hidden>
   <span id="toastText"></span>
   <button type="button" id="toastAction" hidden></button>
@@ -188,6 +211,6 @@
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"
         integrity="sha384-2BQ3U3OdKOb0Uczxqr41I9UvZkzr4V9Hv8uSzMMZAlmhsFClvdZX5wi5fDCzG+tM"
         crossorigin="anonymous" defer></script>
-<script type="module" src="src/js/main.js"></script>
+<script type="module" src="src/js/main.js?v=0.5.1"></script>
 </body>
 </html>

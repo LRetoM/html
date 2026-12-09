@@ -1,6 +1,7 @@
 # Book Scanner
 
-Scan book pages with your phone camera and turn them into text — live, in the browser.
+Scan book pages with your phone camera and turn them into text — live, in the browser,
+in 27 languages (Latin, Cyrillic and Greek scripts; up to 3 combined).
 OCR runs on the device (Tesseract.js / WebAssembly); camera images are never uploaded.
 
 ## Features
@@ -19,6 +20,10 @@ OCR runs on the device (Tesseract.js / WebAssembly); camera images are never upl
   off at the frame edge are ignored or later replaced by the complete line.
 - **PDF book export** – title, author, page size (A5 book / A4 / Letter), optional title page.
   Typeset in Crimson Text with justified paragraphs, chapter openings, running heads and page numbers.
+- **Every letter (Unicode)** – choose the book's languages in the header (🌐). Text handling,
+  duplicate detection and paragraph rebuilding work on all scripts; the PDF switches to
+  Gentium Book Plus automatically when Crimson Text lacks a character and reports anything no
+  font can show.
 - **Editable result** – your edits are kept; new scans are added below them.
 - Copy, save as `.txt`, share (where supported), clear with undo. Text is saved locally in the browser.
 - Portrait and landscape on phones, tablets and desktop; the preview always shows exactly the frame OCR reads.
@@ -37,15 +42,28 @@ src/js/
   stabilizer.js         Motion estimation + steady detection + sharpest-frame capture + motion tracking
   overlay.js            Green/yellow line marks drawn over the camera image
   camera.js             Camera access, torch, wake lock, error messages
-  ocr.js                Tesseract worker loading + line extraction (drops cut-off lines)
+  ocr.js                Tesseract worker + languages + line extraction (marks cut-off lines)
+  lang-dialog.js        Language picker
   scan-document.js      Pages, whole-book duplicate index, page detection, edits, persistence
   reflow.js             Lines → paragraphs/chapters (de-hyphenation, page numbers & running heads removed)
   pdf.js                Book typesetting with jsPDF (loaded on first use)
   pdf-dialog.js         "Create PDF book" dialog
   ui.js                 All DOM updates
+tools/bump-version.mjs  Sets the app version + cache-busting `?v=` on all file URLs
 ```
 
 No build step and no dependencies to install: the files are served as-is (native ES modules).
+
+## Deploying a new version
+
+Bump the version before every push – it is shown in the header (e.g. `v0.5.1`) and appended to
+every file URL, so phones never run a mix of cached old and new files after a deploy:
+
+```sh
+node tools/bump-version.mjs 0.5.2
+```
+
+After deploying, check the version in the app header before testing.
 
 ## Run locally
 
@@ -65,10 +83,10 @@ sharpness, OCR time). Adjust the thresholds in `src/js/config.js`.
 
 ## Security
 
-- Strict CSP: scripts only from this site and the pinned Tesseract files on jsDelivr; no inline scripts or styles.
-- Tesseract.js `7.0.0`, its core and the language data are pinned to exact versions; the main
+- Strict CSP: scripts and data only from this site and pinned files on jsDelivr; no inline scripts or styles.
+- Tesseract.js `7.0.0`, its core and the language models (naptha/tessdata at a fixed commit) are pinned; the main
   script is verified with Subresource Integrity.
-- jsPDF `4.2.1` and the Crimson Text font files (pinned Google Fonts commit) are loaded only when a
+- jsPDF `4.2.1` and the Crimson Text / Gentium Book Plus fonts (pinned Google Fonts commit) are loaded only when a
   PDF is created, each verified with Subresource Integrity.
 - Stored text is validated before it is loaded.
 

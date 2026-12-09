@@ -23,6 +23,8 @@ export const el = {
   readUnsure: $('readUnsure'),
   readoutText: $('readoutText'),
   legend: $('legend'),
+  version: $('version'),
+  langLabel: $('langLabel'),
   out: $('out'),
   join: $('join'),
   stats: $('stats'),
@@ -55,8 +57,9 @@ export function setRunning(on) {
   el.toggle.setAttribute('aria-pressed', String(on));
   el.toggle.setAttribute('aria-label', on ? 'Stop scanning' : 'Start scanning');
   el.toggleLabel.textContent = on ? 'Stop' : 'Start scanning';
-  el.pause.hidden = el.pauseLabel.hidden = el.legend.hidden = !on;
-  if (!on) { setPaused(false); showReadout(null); }
+  el.pause.disabled = !on;
+  if (on) showReadout('waiting');
+  else setPaused(false);
 }
 
 export function setPaused(on) {
@@ -67,17 +70,35 @@ export function setPaused(on) {
   el.pausedBadge.hidden = !on;
   el.stage.classList.toggle('paused', on);
   if (on) showReadout(null);
+  else if (el.stage.classList.contains('live') && !el.pause.disabled) showReadout('waiting');   // resumed
 }
 
-/** Reading progress of the current view. @param {{good:number, unsure:number}|null} p */
+/**
+ * Reading progress of the current view.
+ * @param {{good:number, unsure:number} | 'waiting' | 'loading' | null} p
+ */
 export function showReadout(p) {
-  const total = p ? p.good + p.unsure : 0;
-  el.readout.hidden = !total;
-  if (!total) return;
-  el.readGood.style.width = (p.good / total * 100).toFixed(1) + '%';
-  el.readUnsure.style.width = (p.unsure / total * 100).toFixed(1) + '%';
-  el.readout.classList.toggle('complete', p.unsure === 0);
-  el.readoutText.textContent = p.unsure === 0 ? `All ${total} lines read` : `${p.good} of ${total} lines read`;
+  el.readout.hidden = p == null;
+  if (p == null) return;
+  if (typeof p === 'string') {
+    el.readGood.style.width = el.readUnsure.style.width = '0%';
+    el.readout.classList.remove('complete');
+    el.readoutText.textContent = p === 'loading' ? 'Loading text recognition…' : 'Looking for text…';
+    return;
+  }
+  const total = p.good + p.unsure;
+  const complete = total > 0 && p.unsure === 0 && !p.cutOff;
+  el.readGood.style.width = total ? (p.good / total * 100).toFixed(1) + '%' : '0%';
+  el.readUnsure.style.width = total ? (p.unsure / total * 100).toFixed(1) + '%' : '0%';
+  el.readout.classList.toggle('complete', complete);
+  el.readoutText.textContent = !total ? 'No text in view'
+    : complete ? `✓ All ${total} lines read`
+    : p.unsure === 0 ? `${total} of ${total} in view · page cut off`
+    : `${p.good} of ${total} lines read`;
+}
+
+export function setVersion(v) {
+  el.version.textContent = 'v' + v;
 }
 
 export function setBusy(busy) {
@@ -85,9 +106,19 @@ export function setBusy(busy) {
   el.toggle.classList.toggle('busy', busy);
 }
 
+/** Camera is on, OCR engine still loading – the main button cancels. */
+export function setStarting(on) {
+  el.toggle.classList.toggle('busy', on);
+  el.toggle.setAttribute('aria-label', on ? 'Cancel start' : 'Start scanning');
+  el.toggleLabel.textContent = on ? 'Cancel' : 'Start scanning';
+}
+
 export function setLive(on) {
   el.stage.classList.toggle('live', on);
+  // scanning controls are visible as soon as the camera is on; pause is enabled by setRunning(true)
+  el.pause.hidden = el.pauseLabel.hidden = el.legend.hidden = !on;
   if (!on) {
+    showReadout(null);
     el.meterFill.style.width = '0%';
     el.guide.classList.remove('steady', 'reading');
     setTorch({ available: false, on: false });

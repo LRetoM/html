@@ -1,12 +1,13 @@
-import { PDF } from './config.js';
-import { splitPages, toBlocks } from './reflow.js';
+import { PDF } from './config.js?v=0.5.1';
+import { splitPages, toBlocks } from './reflow.js?v=0.5.1';
 
 /*
  * Book-style PDF export.
  *
- * jsPDF and the Crimson Text typeface are loaded on first use only (≈ 0.75 MB, then cached by
- * the browser). Both are pinned and integrity-checked. The embedded font covers typographic
- * quotes, dashes, ellipses and accents; jsPDF subsets it, so PDFs stay small.
+ * jsPDF and the fonts are loaded on first use only (then cached by the browser); all pinned and
+ * integrity-checked. Crimson Text is used when it covers every character of the book; otherwise
+ * Gentium Book Plus (Latin incl. Vietnamese, Greek, Cyrillic). jsPDF subsets the font, so PDFs
+ * stay small.
  *
  * Layout: title page (+ blank verso), mirrored margins, justified paragraphs with first-line
  * indent, chapters on a new page, running heads, folios, orphan/widow control.
@@ -21,8 +22,8 @@ const INK = [28, 26, 24];
 const MUTED = [120, 116, 110];
 const FAMILY = 'Crimson';
 
-let loading = null;
-let fonts = null;
+let libLoading = null;
+const familyLoading = {};      // family → Promise<{normal, italic, bold}> (base64 TTF)
 
 function loadScript({ src, integrity }) {
   return new Promise((resolve, reject) => {
@@ -45,18 +46,32 @@ async function fetchFont({ url, integrity }) {
   return btoa(bin);
 }
 
-/** Starts loading the PDF engine in the background (e.g. when the dialog opens). */
-export function preloadPdf() {
-  if (!loading) {
-    loading = Promise.all([
-      window.jspdf ? null : loadScript(PDF.script),
-      Promise.all(Object.entries(PDF.fonts).map(async ([style, f]) => [style, await fetchFont(f)])),
-    ]).then(([, list]) => {
-      fonts = Object.fromEntries(list);
-      return window.jspdf.jsPDF;
-    }).catch(e => { loading = null; throw e; });
+function loadLib() {
+  if (!libLoading) {
+    libLoading = (window.jspdf ? Promise.resolve() : loadScript(PDF.script))
+      .then(() => window.jspdf.jsPDF)
+      .catch(e => { libLoading = null; throw e; });
   }
-  return loading;
+  return libLoading;
+}
+
+function loadFamily(name) {
+  if (!familyLoading[name]) {
+    familyLoading[name] = Promise.all(
+      Object.entries(PDF.families[name]).map(async ([style, f]) => [style, await fetchFont(f)]),
+    ).then(Object.fromEntries).catch(e => { delete familyLoading[name]; throw e; });
+  }
+  return familyLoading[name];
+}
+
+/** Characters Crimson Text certainly has (Latin incl. most accents, common punctuation). */
+const CRIMSON_SAFE_RE = /^[\u0000-ſ‐-‧‰-›€]*$/u;
+
+/** Starts loading the PDF engine in the background (e.g. when the dialog opens). */
+export function preloadPdf(text = '') {
+  const jobs = [loadLib(), loadFamily('crimson')];
+  if (!CRIMSON_SAFE_RE.test(text)) jobs.push(loadFamily('gentium'));   // Greek, Cyrillic, ẞ, Vietnamese …
+  return Promise.all(jobs);
 }
 
 /** Safe file name from a title. */
@@ -67,21 +82,37 @@ export function pdfFileName(title) {
 
 /**
  * @param {{text: string, title: string, author?: string, format?: 'a5'|'a4'|'letter', titlePage?: boolean}} opts
- * @returns {Promise<Blob>}
+ * @returns {Promise<{blob: Blob, missing: string[]}>}  missing = characters no font can show
  */
 export async function createBookPdf({ text, title, author = '', format = 'a5', titlePage = true }) {
-  const blocks = toBlocks(splitPages(text));
+  const nfc = s => s.normalize('NFC');
+  const blocks = toBlocks(splitPages(nfc(text)));
   if (!blocks.length) throw new Error('There is no text to put into the PDF yet.');
-  const JsPDF = await preloadPdf();
-  const book = new BookWriter(JsPDF, { title, author, format });
+  title = nfc(title); author = nfc(author);
+
+  const used = new Set();
+  const collect = s => { for (const ch of s) if (!/\s/u.test(ch)) used.add(ch); };
+  blocks.forEach(b => collect(b.text));
+  collect(title + author + 'Scanned with Book Scanner ·…0123456789' + new Date().toLocaleDateString());
+
+  const JsPDF = await loadLib();
+  const opts = { title, author, format };
+  // Crimson Text if it has every character, otherwise Gentium Book Plus (wide script coverage).
+  let book = new BookWriter(JsPDF, opts, await loadFamily('crimson'));
+  let missing = book.missing(used);
+  if (missing.length) {
+    const alt = new BookWriter(JsPDF, opts, await loadFamily('gentium'));
+    const altMissing = alt.missing(used);
+    if (altMissing.length < missing.length) { book = alt; missing = altMissing; }
+  }
   if (titlePage) book.titlePage();
   await book.body(blocks);
   book.finish();
-  return book.doc.output('blob');
+  return { blob: book.doc.output('blob'), missing };
 }
 
 class BookWriter {
-  constructor(JsPDF, { title, author, format }) {
+  constructor(JsPDF, { title, author, format }, fonts) {
     this.L = FORMATS[format] || FORMATS.a5;
     this.title = title.trim() || 'Untitled';
     this.author = author.trim();
@@ -91,8 +122,8 @@ class BookWriter {
       d.addFileToVFS(file, fonts[style]);
       d.addFont(file, FAMILY, style);
     }
+    this.codeMap = d.internal.getFont(FAMILY, 'normal')?.metadata?.cmap?.unicode?.codeMap || null;
     d.setProperties({ title: this.title, author: this.author, subject: 'Scanned book', creator: 'Book Scanner' });
-    if (typeof d.setLanguage === 'function') d.setLanguage('en-US');
     this.W = d.internal.pageSize.getWidth();
     this.H = d.internal.pageSize.getHeight();
     this.measure = this.W - this.L.inner - this.L.outer;
@@ -102,6 +133,12 @@ class BookWriter {
     this.used = false;
     this.chapter = '';
     this.widths = new Map();
+  }
+
+  /** Characters of `chars` the embedded font has no glyph for. */
+  missing(chars) {
+    if (!this.codeMap) return [];
+    return [...chars].filter(ch => !this.codeMap[ch.codePointAt(0)]);
   }
 
   // ---------- primitives ----------

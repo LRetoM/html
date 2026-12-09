@@ -1,11 +1,12 @@
-import { DEBUG, STABILIZER } from './config.js';
-import { Stabilizer } from './stabilizer.js';
-import { Overlay } from './overlay.js';
-import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js';
-import { loadOcr, readLines } from './ocr.js';
-import { ScanDocument } from './scan-document.js';
-import { initPdfDialog, openPdfDialog } from './pdf-dialog.js';
-import * as ui from './ui.js';
+import { DEBUG, STABILIZER, APP_VERSION } from './config.js?v=0.5.1';
+import { Stabilizer } from './stabilizer.js?v=0.5.1';
+import { Overlay } from './overlay.js?v=0.5.1';
+import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js?v=0.5.1';
+import { loadOcr, readLines, getLanguages, setLanguages } from './ocr.js?v=0.5.1';
+import { ScanDocument } from './scan-document.js?v=0.5.1';
+import { initPdfDialog, openPdfDialog } from './pdf-dialog.js?v=0.5.1';
+import { initLangDialog, languageLabel } from './lang-dialog.js?v=0.5.1';
+import * as ui from './ui.js?v=0.5.1';
 
 const { el } = ui;
 const doc = new ScanDocument();
@@ -22,6 +23,8 @@ const app = {
   lastStab: null,
   completeFor: null,      // page number the "page complete" feedback was given for
   resumeWaiters: [],
+  starting: false,        // camera on, OCR engine still loading
+  startToken: 0,
 };
 
 const stabilizer = new Stabilizer(el.video, s => {
@@ -48,16 +51,27 @@ function render() {
 // ---------- scanning ----------
 
 async function start() {
+  const token = ++app.startToken;
+  const cancelled = () => token !== app.startToken;
   ui.setBusy(true);
   ui.setStatus('Starting camera…', 'busy');
   try {
     const ocrReady = loadOcr((label, p) => {
-      if (app.phase === 'idle') { ui.setStatus(label + '…', 'busy'); ui.setProgress(p); }
+      if (app.phase === 'idle' && !cancelled()) { ui.setStatus(label + '…', 'busy'); ui.setProgress(p); }
     });
     ocrReady.catch(() => {});                       // handled below; avoids an unhandled rejection
     await startCamera();
+    if (cancelled()) return;
+    // while the OCR engine loads (first time: a few MB), the button cancels the start
+    app.starting = true;
+    ui.setBusy(false);
+    ui.setStarting(true);
+    ui.showReadout('loading');
     ui.setStatus('Loading text recognition…', 'busy');
     await ocrReady;
+    if (cancelled()) return;
+    app.starting = false;
+    ui.setStarting(false);
     app.running = true;
     app.suspended = false;
     app.userPaused = false;
@@ -66,11 +80,24 @@ async function start() {
     ui.setStatus('Point the camera at a page', 'info');
     scanLoop();
   } catch (e) {
+    if (cancelled()) return;
+    app.starting = false;
+    ui.setStarting(false);
     stopCamera();
     ui.setStatus(describeCameraError(e), 'error');
   } finally {
-    ui.setBusy(false);
+    if (!cancelled()) ui.setBusy(false);
   }
+}
+
+/** Cancels a start that is still loading the OCR engine. */
+function cancelStart() {
+  app.startToken++;
+  app.starting = false;
+  ui.setStarting(false);
+  ui.setBusy(false);
+  stopCamera();
+  ui.setStatus('Cancelled – tap Start to try again', 'idle');
 }
 
 function stop(message = 'Stopped – your text is saved below', tone = 'idle') {
@@ -148,7 +175,7 @@ async function scanLoop() {
     const t0 = performance.now();
     let lines;
     try { lines = await readLines(shot.canvas); }
-    catch (e) { console.warn('[ocr]', e); continue; }
+    catch (e) { if (e?.name !== 'AbortError') console.warn('[ocr]', e); continue; }
     finally { ui.setReading(false); }
     app.lastOcrMs = performance.now() - t0;
     if (!alive()) break;
@@ -156,28 +183,38 @@ async function scanLoop() {
 
     const result = doc.ingest(lines);
     const states = overlay.show(shot, lines, result.states);
-    showResult(result, states);
+    showResult(result, states, lines.some(l => l.cutV));
   }
   if (gen === app.loopGen) app.phase = 'idle';
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-function showResult(r, states) {
+/**
+ * @param {boolean} cutOff  a line touches the top/bottom edge → part of the page is outside the
+ *                          image (lines cut at the sides are usually the facing page and are ignored)
+ */
+function showResult(r, states, cutOff) {
   const good = states.filter(s => s === 'good').length;
   const unsure = states.filter(s => s === 'unsure').length;
   const total = good + unsure;
-  ui.showReadout({ good, unsure });
+  ui.showReadout({ good, unsure, cutOff });
   if (r.added || r.improved) render();
 
   const page = r.page || doc.pages.length || 1;
   const before = r.kind === 'revisit' ? ' (scanned before)' : '';
 
   if (!total) {
-    ui.setStatus('No text in view – move closer or add light', 'warn');
+    ui.setStatus(cutOff ? 'Text is cut off at the edge – move the camera so the lines are fully in view'
+      : 'No text in view – move closer or add light', 'warn');
     return;
   }
-  if (unsure === 0 && total >= 2) {
+  if (unsure === 0 && cutOff) {
+    if (app.completeFor === page) app.completeFor = null;
+    ui.setStatus(`Page ${page}${before} · all ${total} lines in view read – part of the page is cut off at the top or bottom: move the camera to include it`, 'reading');
+    return;
+  }
+  if (unsure === 0) {
     ui.setStatus(`Page ${page}${before} is completely read ✓ – continue with the next page`, 'done');
     if (app.completeFor !== page) { app.completeFor = page; ui.haptic(40); }
     return;
@@ -197,7 +234,9 @@ document.addEventListener('visibilitychange', async () => {
     app.suspended = false;
     try {
       await startCamera();
-      if (!app.userPaused) ui.setStatus('Point the camera at a page', 'info');
+      ui.setRunning(true);                         // re-enable pause, readout
+      if (app.userPaused) ui.setPaused(true);
+      else ui.setStatus('Point the camera at a page', 'info');
     } catch (e) {
       stop(describeCameraError(e), 'error');
     }
@@ -214,7 +253,7 @@ else window.addEventListener('orientationchange', onOrientation);
 
 // ---------- controls ----------
 
-el.toggle.addEventListener('click', () => (app.running ? stop() : start()));
+el.toggle.addEventListener('click', () => (app.running ? stop() : app.starting ? cancelStart() : start()));
 el.pause.addEventListener('click', () => (app.userPaused ? resume() : pause()));
 el.pausedBadge.addEventListener('click', resume);
 
@@ -299,16 +338,35 @@ function renderDebug() {
     `video  ${s.width}×${s.height}  ${s.fps.toFixed(0)} fps`,
     `motion ${s.motion.toFixed(2)}  avg ${s.avg.toFixed(2)}  [${STABILIZER.steadyBelow}/${STABILIZER.movingAbove}]`,
     `shift  ${s.dx.toFixed(2)}, ${s.dy.toFixed(2)}  res ${s.rel.toFixed(2)}`,
-    `track  ${stabilizer.trackX.toFixed(0)}, ${stabilizer.trackY.toFixed(0)}  epoch ${s.epoch}`,
+    `marks  track ${s.track}`,
     `state  ${s.steady ? 'steady' : 'moving'}  phase ${app.phase}`,
     `sharp  ${s.sharp.toFixed(0)}${s.frames ? `  best ${s.best.toFixed(0)} n${s.frames}` : ''}`,
     `ocr    ${app.lastOcrMs.toFixed(0)} ms`,
   ].join('\n'));
 }
 
+// ---------- languages ----------
+
+el.langLabel.textContent = languageLabel(getLanguages());
+initLangDialog({
+  get: getLanguages,
+  onChange: codes => {
+    const changed = setLanguages(codes);
+    el.langLabel.textContent = languageLabel(getLanguages());
+    if (!changed) return;
+    overlay.clear();
+    ui.toast(`Languages: ${languageLabel(getLanguages())}`);
+    if (!app.running) return;
+    loadOcr((label, p) => { ui.setStatus(label + '…', 'busy'); ui.setProgress(p); })
+      .then(() => { if (app.running && !app.userPaused) ui.setStatus('Languages ready – point the camera at a page', 'info'); })
+      .catch(e => ui.setStatus(e?.message || 'Language data could not be loaded', 'error'));
+  },
+});
+
 // ---------- init ----------
 
 ui.showDebug(DEBUG);
+ui.setVersion(APP_VERSION);
 doc.load();
 render();
 if (!doc.isEmpty) ui.setStatus('Welcome back – your text is below. Tap Start to continue.', 'idle');
