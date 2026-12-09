@@ -14,12 +14,22 @@ export const el = {
   debug: $('debug'),
   toggle: $('toggle'),
   toggleLabel: $('toggleLabel'),
+  pause: $('pause'),
+  pauseLabel: $('pauseLabel'),
+  pausedBadge: $('pausedBadge'),
+  marks: $('marks'),
+  readout: $('readout'),
+  readGood: $('readGood'),
+  readUnsure: $('readUnsure'),
+  readoutText: $('readoutText'),
+  legend: $('legend'),
   out: $('out'),
   join: $('join'),
   stats: $('stats'),
   editHint: $('editHint'),
   copy: $('copy'),
   save: $('save'),
+  pdf: $('pdf'),
   share: $('share'),
   clear: $('clear'),
   toast: $('toast'),
@@ -45,6 +55,29 @@ export function setRunning(on) {
   el.toggle.setAttribute('aria-pressed', String(on));
   el.toggle.setAttribute('aria-label', on ? 'Stop scanning' : 'Start scanning');
   el.toggleLabel.textContent = on ? 'Stop' : 'Start scanning';
+  el.pause.hidden = el.pauseLabel.hidden = el.legend.hidden = !on;
+  if (!on) { setPaused(false); showReadout(null); }
+}
+
+export function setPaused(on) {
+  el.pause.classList.toggle('on', on);
+  el.pause.setAttribute('aria-pressed', String(on));
+  el.pause.setAttribute('aria-label', on ? 'Continue reading' : 'Pause reading');
+  el.pauseLabel.textContent = on ? 'Continue' : 'Pause';
+  el.pausedBadge.hidden = !on;
+  el.stage.classList.toggle('paused', on);
+  if (on) showReadout(null);
+}
+
+/** Reading progress of the current view. @param {{good:number, unsure:number}|null} p */
+export function showReadout(p) {
+  const total = p ? p.good + p.unsure : 0;
+  el.readout.hidden = !total;
+  if (!total) return;
+  el.readGood.style.width = (p.good / total * 100).toFixed(1) + '%';
+  el.readUnsure.style.width = (p.unsure / total * 100).toFixed(1) + '%';
+  el.readout.classList.toggle('complete', p.unsure === 0);
+  el.readoutText.textContent = p.unsure === 0 ? `All ${total} lines read` : `${p.good} of ${total} lines read`;
 }
 
 export function setBusy(busy) {
@@ -86,7 +119,7 @@ export function showText(text, { pages, words }, edited) {
   el.stats.textContent = `${pages} ${pages === 1 ? 'page' : 'pages'} · ${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}`;
   el.editHint.hidden = !edited;
   const empty = !text.trim();
-  for (const b of [el.copy, el.save, el.share, el.clear]) b.disabled = empty;
+  for (const b of [el.copy, el.save, el.pdf, el.share, el.clear]) b.disabled = empty;
 }
 
 let toastTimer = 0;

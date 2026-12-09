@@ -1,8 +1,10 @@
 import { DEBUG, STABILIZER } from './config.js';
 import { Stabilizer } from './stabilizer.js';
+import { Overlay } from './overlay.js';
 import { openCamera, closeCamera, setTorch, describeCameraError, wakeLock } from './camera.js';
 import { loadOcr, readLines } from './ocr.js';
 import { ScanDocument } from './scan-document.js';
+import { initPdfDialog, openPdfDialog } from './pdf-dialog.js';
 import * as ui from './ui.js';
 
 const { el } = ui;
@@ -10,23 +12,28 @@ const doc = new ScanDocument();
 
 const app = {
   running: false,
-  paused: false,          // camera released while the page is in the background
-  phase: 'idle',          // idle | aim | ocr
+  userPaused: false,      // pause button: camera stays on, nothing is read
+  suspended: false,       // camera released while the page is in the background
+  phase: 'idle',          // idle | aim | ocr | paused
   loopGen: 0,
   cam: null,
   torchOn: false,
   lastOcrMs: 0,
   lastStab: null,
+  completeFor: null,      // page number the "page complete" feedback was given for
+  resumeWaiters: [],
 };
 
 const stabilizer = new Stabilizer(el.video, s => {
   app.lastStab = s;
   ui.showStability(s);
+  overlay.draw();
   if (app.phase === 'aim' && !s.steady && s.movingFor > STABILIZER.nagMs && el.status.dataset.tone !== 'warn') {
     ui.setStatus('Hold steady over the page…', 'warn');
   }
   if (DEBUG) renderDebug();
 });
+const overlay = new Overlay(el.marks, el.video, stabilizer);
 
 // ---------- text ----------
 
@@ -52,7 +59,9 @@ async function start() {
     ui.setStatus('Loading text recognition…', 'busy');
     await ocrReady;
     app.running = true;
-    app.paused = false;
+    app.suspended = false;
+    app.userPaused = false;
+    app.completeFor = null;
     ui.setRunning(true);
     ui.setStatus('Point the camera at a page', 'info');
     scanLoop();
@@ -66,18 +75,46 @@ async function start() {
 
 function stop(message = 'Stopped – your text is saved below', tone = 'idle') {
   app.running = false;
-  app.paused = false;
+  app.suspended = false;
+  app.userPaused = false;
   app.loopGen++;
+  releaseWaiters();
   stopCamera();
+  overlay.clear();
   ui.setRunning(false);
   ui.setReading(false);
   ui.setStatus(message, tone);
   app.phase = 'idle';
 }
 
+/** Pause: the camera keeps running, but nothing is read until resume. */
+function pause() {
+  if (!app.running || app.userPaused) return;
+  app.userPaused = true;
+  app.phase = 'paused';
+  stabilizer.cancelCapture();                     // a running OCR pass is discarded when it returns
+  overlay.clear();
+  ui.setReading(false);
+  ui.setPaused(true);
+  ui.setStatus('Paused – nothing is being read', 'idle');
+}
+
+function resume() {
+  if (!app.running || !app.userPaused) return;
+  app.userPaused = false;
+  app.completeFor = null;
+  ui.setPaused(false);
+  const page = doc.pages.length;
+  ui.setStatus(page ? `Continuing – hold the camera over page ${page} or the next one` : 'Point the camera at a page', 'info');
+  releaseWaiters();
+}
+
+const waitForResume = () => new Promise(r => app.resumeWaiters.push(r));
+function releaseWaiters() { app.resumeWaiters.splice(0).forEach(r => r()); }
+
 async function startCamera() {
   app.cam = await openCamera(el.video, {
-    onEnded: () => { if (app.running && !app.paused) stop('Camera disconnected – tap Start to continue', 'error'); },
+    onEnded: () => { if (app.running && !app.suspended) stop('Camera disconnected – tap Start to continue', 'error'); },
   });
   app.torchOn = false;
   ui.setTorch({ available: app.cam.torch, on: false });
@@ -99,49 +136,97 @@ async function scanLoop() {
   const gen = ++app.loopGen;                       // a restarted scan supersedes an old loop
   const alive = () => app.running && gen === app.loopGen;
   while (alive()) {
+    if (app.userPaused) { await waitForResume(); continue; }
+
     app.phase = 'aim';
-    const frame = await stabilizer.captureSharpest();
-    if (!frame || !alive()) break;
+    const shot = await stabilizer.captureSharpest();
+    if (!alive()) break;
+    if (!shot || app.userPaused) continue;
 
     app.phase = 'ocr';
     ui.setReading(true);
     const t0 = performance.now();
     let lines;
-    try { lines = await readLines(frame); }
+    try { lines = await readLines(shot.canvas); }
     catch (e) { console.warn('[ocr]', e); continue; }
     finally { ui.setReading(false); }
     app.lastOcrMs = performance.now() - t0;
     if (!alive()) break;
+    if (app.userPaused) continue;                  // paused while reading: discard this frame
 
-    const r = doc.ingest(lines);
-    if (r.kind === 'empty') ui.setStatus('No text in view – move closer or add light', 'warn');
-    else if (r.kind === 'added') { ui.setStatus(`Reading page ${r.page} · +${r.added} lines`, 'reading'); render(); }
-    else if (r.kind === 'captured') { ui.setStatus('Page captured – turn the page', 'done'); ui.haptic(30); }
+    const result = doc.ingest(lines);
+    const states = overlay.show(shot, lines, result.states);
+    showResult(result, states);
   }
   if (gen === app.loopGen) app.phase = 'idle';
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function showResult(r, states) {
+  const good = states.filter(s => s === 'good').length;
+  const unsure = states.filter(s => s === 'unsure').length;
+  const total = good + unsure;
+  ui.showReadout({ good, unsure });
+  if (r.added || r.improved) render();
+
+  const page = r.page || doc.pages.length || 1;
+  const before = r.kind === 'revisit' ? ' (scanned before)' : '';
+
+  if (!total) {
+    ui.setStatus('No text in view – move closer or add light', 'warn');
+    return;
+  }
+  if (unsure === 0 && total >= 2) {
+    ui.setStatus(`Page ${page}${before} is completely read ✓ – continue with the next page`, 'done');
+    if (app.completeFor !== page) { app.completeFor = page; ui.haptic(40); }
+    return;
+  }
+  if (app.completeFor === page) app.completeFor = null;
+  const changes = [r.added && `+${plural(r.added, 'line')}`, r.improved && `${plural(r.improved, 'line')} improved`].filter(Boolean);
+  const hint = unsure ? ` – hold steady over the ${unsure === 1 ? 'yellow line' : 'yellow lines'}` : '';
+  ui.setStatus(`Page ${page}${before} · ${good} of ${total} read${changes.length ? ' · ' + changes.join(', ') : ''}${hint}`, 'reading');
 }
 
 // Release the camera in the background (battery, privacy), resume when the page is visible again.
 document.addEventListener('visibilitychange', async () => {
   if (!app.running) return;
   if (document.hidden) {
-    if (app.cam) { app.paused = true; stopCamera(); }
-  } else if (app.paused) {
-    app.paused = false;
+    if (app.cam) { app.suspended = true; stopCamera(); overlay.clear(); }
+  } else if (app.suspended) {
+    app.suspended = false;
     try {
       await startCamera();
-      ui.setStatus('Point the camera at a page', 'info');
+      if (!app.userPaused) ui.setStatus('Point the camera at a page', 'info');
     } catch (e) {
       stop(describeCameraError(e), 'error');
     }
   }
 });
 
-el.video.addEventListener('resize', () => ui.setAspect(el.video.videoWidth, el.video.videoHeight));
+// Portrait ⇄ landscape: the camera frame rotates with the device. Some browsers report the new
+// frame size late, so re-check shortly after the orientation event as well.
+const syncAspect = () => ui.setAspect(el.video.videoWidth, el.video.videoHeight);
+el.video.addEventListener('resize', syncAspect);
+const onOrientation = () => { syncAspect(); setTimeout(syncAspect, 350); setTimeout(syncAspect, 1000); };
+if (screen.orientation?.addEventListener) screen.orientation.addEventListener('change', onOrientation);
+else window.addEventListener('orientationchange', onOrientation);
 
 // ---------- controls ----------
 
 el.toggle.addEventListener('click', () => (app.running ? stop() : start()));
+el.pause.addEventListener('click', () => (app.userPaused ? resume() : pause()));
+el.pausedBadge.addEventListener('click', resume);
+
+// Space bar pauses / continues (desktop), unless typing.
+document.addEventListener('keydown', e => {
+  if (e.code !== 'Space' || !app.running || e.repeat) return;
+  const t = e.target;
+  if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName))) return;
+  if (document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  app.userPaused ? resume() : pause();
+});
 
 el.torch.addEventListener('click', async () => {
   if (!app.cam) return;
@@ -193,8 +278,14 @@ if (typeof navigator.share === 'function') {
   });
 }
 
+// The PDF uses the raw lines (best paragraph detection) unless the text was edited by hand.
+initPdfDialog(() => (doc.edit ? el.out.value : doc.toText(false)));
+el.pdf.addEventListener('click', openPdfDialog);
+
 el.clear.addEventListener('click', () => {
   const snapshot = doc.clear();
+  overlay.clear();
+  ui.showReadout(null);
   render();
   ui.toast('Text cleared', { action: 'Undo', onAction: () => { doc.restore(snapshot); render(); } });
 });
@@ -208,6 +299,7 @@ function renderDebug() {
     `video  ${s.width}×${s.height}  ${s.fps.toFixed(0)} fps`,
     `motion ${s.motion.toFixed(2)}  avg ${s.avg.toFixed(2)}  [${STABILIZER.steadyBelow}/${STABILIZER.movingAbove}]`,
     `shift  ${s.dx.toFixed(2)}, ${s.dy.toFixed(2)}  res ${s.rel.toFixed(2)}`,
+    `track  ${stabilizer.trackX.toFixed(0)}, ${stabilizer.trackY.toFixed(0)}  epoch ${s.epoch}`,
     `state  ${s.steady ? 'steady' : 'moving'}  phase ${app.phase}`,
     `sharp  ${s.sharp.toFixed(0)}${s.frames ? `  best ${s.best.toFixed(0)} n${s.frames}` : ''}`,
     `ocr    ${app.lastOcrMs.toFixed(0)} ms`,

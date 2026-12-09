@@ -42,6 +42,11 @@ export class Stabilizer {
     this.lowSince = 0;
     this.movingSince = 0;
     this.v = 0; this.dx = 0; this.dy = 0; this.rel = 0; this.sharp = 0; this.fps = 0;
+    // Tracking: accumulated image displacement in video pixels. `epoch` changes whenever the
+    // motion could not be followed (fast move, gap, rotation) – positions from an older epoch
+    // can no longer be mapped onto the current image.
+    this.trackX = 0; this.trackY = 0;
+    this.epoch = (this.epoch || 0) + 1;
   }
 
   /** Starts sampling frames (requestVideoFrameCallback where available, else requestAnimationFrame). */
@@ -68,10 +73,20 @@ export class Stabilizer {
     this.cancelCapture();
   }
 
-  /** Resolves with the sharpest steady frame (a canvas), or null if cancelled. */
+  /**
+   * Resolves with the sharpest steady frame, or null if cancelled.
+   * @returns {Promise<{canvas: HTMLCanvasElement, trackX: number, trackY: number, epoch: number} | null>}
+   */
   captureSharpest() {
     this.cancelCapture();
-    return new Promise(resolve => { this.collector = { resolve, best: -1, n: 0, t0: 0 }; });
+    return new Promise(resolve => { this.collector = { resolve, best: -1, n: 0, t0: 0, shot: null }; });
+  }
+
+  /** Displacement of the image since a capture, in that capture's frame pixels (null = lost track). */
+  offsetSince(shot) {
+    if (!shot || shot.epoch !== this.epoch || !this.vw) return null;
+    const k = shot.canvas.width / this.vw;
+    return { x: (this.trackX - shot.trackX) * k, y: (this.trackY - shot.trackY) * k };
   }
 
   cancelCapture() {
@@ -98,7 +113,8 @@ export class Stabilizer {
     const scale = Math.min(1, C.maxSide / Math.max(this.vw, this.vh));
     this.frame.width = Math.round(this.vw * scale);   // resizing clears the canvas …
     this.frame.height = Math.round(this.vh * scale);
-    if (this.collector) Object.assign(this.collector, { best: -1, n: 0, t0: 0 }); // … so restart the window
+    if (this.collector) Object.assign(this.collector, { best: -1, n: 0, t0: 0, shot: null }); // … so restart the window
+    this.epoch++;                                      // new geometry: old positions are meaningless
   }
 
   /** Draws the frame small → luma → 3×3 box blur → subtract mean. Returns mean absolute contrast. */
@@ -188,12 +204,21 @@ export class Stabilizer {
     let v;
     if (!this.hasPrev || dt > 250) {
       v = this.ema;                                      // no usable previous frame
+      this.epoch++;
     } else if (contrast < 1.5) {
       v = 0; this.dx = this.dy = this.rel = 0;           // featureless view, nothing to measure
     } else {
       const m = this.estimateShift();
       this.dx = m.dx; this.dy = m.dy; this.rel = m.res / contrast;
-      v = (m.atEdge || this.rel > C.relResMax) ? C.bigMotion : Math.hypot(m.dx, m.dy) * 100 / dt;
+      const lost = m.atEdge || this.rel > C.relResMax;
+      v = lost ? C.bigMotion : Math.hypot(m.dx, m.dy) * 100 / dt;
+      if (lost) this.epoch++;
+      else {
+        // content moved by (dx, dy) grid px; tiny values are sensor noise (dead band)
+        const k = this.vw / this.w;
+        if (Math.abs(m.dx) > C.trackDeadband) this.trackX += m.dx * k;
+        if (Math.abs(m.dy) > C.trackDeadband) this.trackY += m.dy * k;
+      }
     }
     [this.prev, this.cur] = [this.cur, this.prev];
     this.hasPrev = true;
@@ -214,6 +239,7 @@ export class Stabilizer {
     // sharpest-frame collection
     const col = this.collector;
     if (col) {
+      if (col.shot && col.shot.epoch !== this.epoch) Object.assign(col, { best: -1, n: 0, t0: 0, shot: null }); // lost track mid-window
       if (this.state === 'steady') {
         const sh = this.sharpness();
         this.sharp = sh;
@@ -222,13 +248,14 @@ export class Stabilizer {
         if (sh > col.best) {
           col.best = sh;
           this.frameCtx.drawImage(video, 0, 0, this.frame.width, this.frame.height);
+          col.shot = { canvas: this.frame, trackX: this.trackX, trackY: this.trackY, epoch: this.epoch };
         }
-        if (t - col.t0 >= C.windowMs && col.n >= C.minFrames) {
+        if (t - col.t0 >= C.windowMs && col.n >= C.minFrames && col.shot?.epoch === this.epoch) {
           this.collector = null;
-          col.resolve(this.frame);
+          col.resolve(col.shot);
         }
       } else if (col.n) {
-        Object.assign(col, { best: -1, n: 0, t0: 0 });   // shaken during the window: start over
+        Object.assign(col, { best: -1, n: 0, t0: 0, shot: null });   // shaken during the window: start over
       }
     }
 
@@ -239,7 +266,7 @@ export class Stabilizer {
       movingFor: this.movingSince ? t - this.movingSince : 0,
       motion: this.v, avg: this.ema, dx: this.dx, dy: this.dy, rel: this.rel,
       sharp: this.sharp, best: col ? col.best : -1, frames: col ? col.n : 0,
-      fps: this.fps, width: this.vw, height: this.vh,
+      fps: this.fps, width: this.vw, height: this.vh, epoch: this.epoch,
     });
   }
 }

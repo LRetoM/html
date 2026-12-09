@@ -41,6 +41,7 @@
   <section class="viewer glass" aria-label="Camera">
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay disablepictureinpicture></video>
+      <canvas class="marks" id="marks" aria-hidden="true"></canvas>
 
       <div class="placeholder" aria-hidden="true">
         <svg class="i" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-3h6l2 3h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -62,16 +63,41 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
       </button>
 
+      <div class="readout glass glass-dark" id="readout" hidden>
+        <span class="readout-bar" aria-hidden="true"><span class="good" id="readGood"></span><span class="unsure" id="readUnsure"></span></span>
+        <span id="readoutText">0 of 0 lines</span>
+      </div>
+
+      <button type="button" class="paused-badge glass glass-dark" id="pausedBadge" hidden>
+        <svg class="i" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        <span><strong>Paused</strong><small>Nothing is being read · tap to continue</small></span>
+      </button>
+
       <div class="meter" aria-hidden="true"><span id="meterFill"></span></div>
       <pre class="debug" id="debug" hidden></pre>
     </div>
 
     <div class="controls">
-      <button class="shutter" id="toggle" type="button" aria-pressed="false" aria-label="Start scanning">
-        <span class="shutter-core" aria-hidden="true"></span>
-      </button>
-      <span class="shutter-label" id="toggleLabel" aria-hidden="true">Start scanning</span>
+      <div class="side">
+        <button class="round-btn glass" id="pause" type="button" hidden aria-pressed="false" aria-label="Pause reading" title="Pause (Space)">
+          <svg class="i ic-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg>
+          <svg class="i ic-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <span class="side-label" id="pauseLabel" hidden>Pause</span>
+      </div>
+      <div class="main">
+        <button class="shutter" id="toggle" type="button" aria-pressed="false" aria-label="Start scanning">
+          <span class="shutter-core" aria-hidden="true"></span>
+        </button>
+        <span class="shutter-label" id="toggleLabel" aria-hidden="true">Start scanning</span>
+      </div>
+      <div class="side" aria-hidden="true"></div>
     </div>
+    <p class="legend" id="legend" hidden>
+      <span><i class="sw good"></i>read</span>
+      <span><i class="sw unsure"></i>unsure – hold steady here</span>
+      <span><i class="sw cut"></i>not fully in view</span>
+    </p>
   </section>
 
   <section class="panel glass" aria-labelledby="textTitle">
@@ -96,6 +122,10 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg>
         <span>Save .txt</span>
       </button>
+      <button type="button" class="action accent" id="pdf" disabled>
+        <svg class="i" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+        <span>PDF book</span>
+      </button>
       <button type="button" class="action" id="share" hidden disabled>
         <svg class="i" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
         <span>Share</span>
@@ -107,6 +137,48 @@
     </div>
   </section>
 </main>
+
+<dialog class="sheet glass" id="pdfDialog" aria-labelledby="pdfHeading">
+  <form class="sheet-body" id="pdfForm" novalidate>
+    <div class="sheet-head">
+      <h2 id="pdfHeading">Create PDF book</h2>
+      <button type="button" class="icon-btn plain" id="pdfClose" aria-label="Close">
+        <svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+
+    <label class="field">
+      <span>Title</span>
+      <input id="pdfName" type="text" maxlength="120" autocomplete="off" enterkeyhint="done" placeholder="Book title">
+    </label>
+    <label class="field">
+      <span>Author <em>optional</em></span>
+      <input id="pdfAuthor" type="text" maxlength="120" autocomplete="off" enterkeyhint="done" placeholder="Author name">
+    </label>
+
+    <fieldset class="segmented">
+      <legend>Page size</legend>
+      <div class="seg">
+        <label><input type="radio" name="pdfFormat" value="a5" checked><span>Book <small>A5</small></span></label>
+        <label><input type="radio" name="pdfFormat" value="a4"><span>A4</span></label>
+        <label><input type="radio" name="pdfFormat" value="letter"><span>Letter</span></label>
+      </div>
+    </fieldset>
+
+    <label class="switch">
+      <input type="checkbox" id="pdfTitlePage" role="switch" checked>
+      <span class="track" aria-hidden="true"><span class="thumb"></span></span>
+      <span>Title page</span>
+    </label>
+
+    <p class="hint">Paragraphs and chapters are rebuilt from the scanned lines; page numbers and running heads of the original are left out.</p>
+
+    <div class="sheet-actions">
+      <button type="button" class="btn" id="pdfShare" hidden>Share</button>
+      <button type="submit" class="btn primary" id="pdfCreate">Download PDF</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="toast glass" id="toast" role="status" aria-live="polite" hidden>
   <span id="toastText"></span>
